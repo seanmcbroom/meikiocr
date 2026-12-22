@@ -50,7 +50,7 @@ from data import ScreenDataset, ScreenSampler  # noqa: E402
 from diagnostics import ValStats, analyze, pick_preview_items, pick_real_previews, render_preview  # noqa: E402
 from loss import kernel_loss  # noqa: E402
 from metrics import drop_ignored, match_boxes  # noqa: E402
-from model import TextDetector  # noqa: E402
+from model import TextDetector, slim_state  # noqa: E402
 from monitor import RunMonitor  # noqa: E402
 from pseudo_label import imread, load_pseudo  # noqa: E402
 
@@ -181,6 +181,10 @@ def main():
     ap.add_argument("--negative-crops", type=float, default=0.0,
                     help="share of a pseudo-labeled screen's crops centred on one of its negatives")
     ap.add_argument("--init", type=Path, help="start from these weights (e.g. another run's best.pt)")
+    ap.add_argument("--fine", type=int, help="channels at stride 4, the costliest level (default: 64, the whole neck's). "
+                    "With --init of a wider run, its least used channels are dropped")
+    ap.add_argument("--distill", type=Path, help="a trained detector whose map the model also learns to copy")
+    ap.add_argument("--distill-weight", type=float, default=1.0)
     ap.add_argument("--resume", action="store_true", help="continue from runs/<name>/last.pt")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--previews", type=int, default=10,
@@ -200,7 +204,13 @@ def main():
 
     torch.manual_seed(args.seed)
     torch.backends.cudnn.benchmark = True
-    model = TextDetector(args.variant, args.stride).cuda()
+    model = TextDetector(args.variant, args.stride, fine=args.fine).cuda()
+    teacher = None
+    if args.distill:
+        ck = torch.load(args.distill, map_location="cuda")
+        teacher = TextDetector(ck["config"]["variant"], ck["config"]["stride"], pretrained=False,
+                               fine=ck["config"].get("fine")).cuda().eval()
+        teacher.load_state_dict(ck["model"])
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     start, best, ck = 0, -1.0, None
     if args.resume and (run / "last.pt").exists():
@@ -209,8 +219,12 @@ def main():
         opt.load_state_dict(ck["opt"])
         start, best = ck["iter"], ck.get("best", -1.0)
     elif args.init:
-        model.load_state_dict(torch.load(args.init, map_location="cuda")["model"])
-    config = vars(args) | {"params": sum(p.numel() for p in model.parameters()), "init": str(args.init) if args.init else None}
+        state = torch.load(args.init, map_location="cuda")["model"]
+        if args.fine and "slim.weight" not in state and state["lateral.0.weight"].shape[0] > args.fine:
+            state = slim_state(state, args.fine)
+        model.load_state_dict(state)
+    config = vars(args) | {"params": sum(p.numel() for p in model.parameters()), "init": str(args.init) if args.init else None,
+                           "distill": str(args.distill) if args.distill else None}
     (run / "config.json").write_text(json.dumps(config, indent=1), encoding="utf-8")
     mon = RunMonitor(run, args.iters, start_iter=start, val_every=args.val_every, config=config, best_f1=best,
                      live=False if args.no_live else None, val_columns=VAL_COLUMNS)
@@ -257,7 +271,12 @@ def main():
                 g["lr"] = lr_at(it)
             pos_frac = float(((kernel * mask) > 0).sum() / (mask > 0).sum().clamp(min=1))
             img, kernel, mask = img.cuda(non_blocking=True), kernel.cuda(non_blocking=True), mask.cuda(non_blocking=True)
-            loss, parts = kernel_loss(model.logits(img), kernel, mask)
+            logits = model.logits(img)
+            loss, parts = kernel_loss(logits, kernel, mask)
+            if teacher is not None:
+                with torch.no_grad():
+                    target = teacher(img)
+                loss = loss + args.distill_weight * kernel_loss(logits, target, (mask > 0).float(), dice_weight=0.0)[0]
             opt.zero_grad(set_to_none=True)
             loss.backward()
             gnorm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0))
