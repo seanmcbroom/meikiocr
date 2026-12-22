@@ -133,13 +133,43 @@ def short_text(rng, t):
     """A whole line of one to a few characters, made from the corpus line `t` where it's Japanese: a kanji on its
     own, a word of a button, a short Latin label, or an ellipsis with or without a speaker's name."""
     r = rng.random()
-    if r < 0.35:
+    if r < 0.3:
         return t[: rng.choice([1, 1, 2, 2, 3])]
-    if r < 0.7:
+    if r < 0.5:
         return rng.choice(SHORT_LABELS)
+    if r < 0.7:  # a word on a button or beside a gauge: text, unlike the glyphs of game_ui.draw_hud
+        from latin import WORDS
+        return rng.choice([w for w in WORDS if len(w) > 1]).upper()
     dots = rng.choice(["…", "……", "……", "………", "・・・", "..."]) + rng.choice(["", "。", "。", "?", "!", "っ"])
     name = t[: rng.randint(2, 4)]
     return rng.choice([dots, dots, f"「{dots}」", f"{name}：{dots}", f"{name}{dots}", f"{dots}{name}{dots}"])
+
+
+def latin_lines(rng, font, max_w):
+    """The lines of an English paragraph (1-14 of them, as wide as they fit in a random width up to `max_w`), or
+    of a few URLs, commands and paths. The gaps between their words don't end a line."""
+    from latin import _command, _path, _sentence, _url
+    n = rng.choice([1, 1, 2, 3, 4, 6, 9, 14])
+    width = max_w * rng.uniform(0.35, 1.0)
+    if rng.random() < 0.25:
+        lines = [f"{rng.choice(['', '', '$ ', '- ', '* '])}{rng.choice([_command, _path, _url])(rng)}" for _ in range(n)]
+        return [t for t in lines if font.getlength(t) <= max_w]
+    out, line = [], ""
+    while len(out) < n:
+        for word in _sentence(rng).split():
+            if rng.random() < 0.03:
+                word = rng.choice(["-", "|", "/", "&", "(1)"]) + " " + word
+            longer = f"{line} {word}".strip()
+            if font.getlength(longer) > width:
+                if line:
+                    out.append(line)
+                line = word
+            else:
+                line = longer
+        if rng.random() < 0.15 and line:  # the paragraph ends with a short line
+            out.append(line)
+            line = ""
+    return [t for t in out[:n] if font.getlength(t) <= max_w]
 
 
 def _spaced_row(rng, font, size, t, max_w, min_gap=1.5, icons=False):
@@ -174,6 +204,17 @@ def _block(rng, corpus, fonts, kind, w, h, tight=False, spaced=False, spaced_gap
     `spaced`: a horizontal block's rows hold separate items, each its own line (_spaced_row), with an icon
     before each item in `spaced_icons` of such blocks.
     `short`: its lines hold only a few characters each (short_text)."""
+    if kind == "latin":  # `fonts` are then those of find_latin_fonts
+        size = min(pick_screen_size(rng), 40)
+        font, _ = FontInfo.get(rng.choice(fonts)).load(size, rng)
+        texts = latin_lines(rng, font, w * 0.92)
+        line_gap = int(size * rng.uniform(0.15, 0.8))
+        texts = texts[: max(1, int(h * 0.8 / (size + line_gap)))]
+        if not texts:
+            return None
+        spots = [(t, 0, i * (size + line_gap), 0) for i, t in enumerate(texts)]
+        box = (int(max(font.getlength(t) for t in texts)), len(texts) * (size + line_gap) - line_gap)
+        return font, size, False, spots, box, rng.random() < 0.5, []
     info = FontInfo.get(rng.choice(fonts))
     size = pick_screen_size(rng)
     vertical = kind == "vertical"
@@ -234,7 +275,8 @@ def _overlaps(box, taken):
 
 
 def make_screen(rng, corpus, fonts, background_images=(), art_ratio=0.0, icon_ratio=0.0, styled_ratio=0.0,
-                tight_ratio=0.0, spaced_ratio=0.0, spaced_gap=1.5, spaced_icons=0.0, hud_ratio=0.0, short_ratio=0.0):
+                tight_ratio=0.0, spaced_ratio=0.0, spaced_gap=1.5, spaced_icons=0.0, hud_ratio=0.0, short_ratio=0.0,
+                latin_ratio=0.0):
     """One synthetic screen: (PIL RGB image, lines). Line boxes are ink extents (plus stroke).
 
     `art_ratio` of screens get a procedural game-art background (art.py), `icon_ratio` get rows of UI
@@ -245,7 +287,8 @@ def make_screen(rng, corpus, fonts, background_images=(), art_ratio=0.0, icon_ra
     name beside its line), each labelled as its own line; `spaced_icons` of those blocks put an unlabelled UI
     icon just before each item, with the items closer together. `hud_ratio` of screens get heart gauges, button
     glyphs, note tracks or waveforms (game_ui.py; never labels). `short_ratio` of horizontal blocks hold lines of
-    only a few characters (short_text), and no screen then has rows of dots as clutter. At 0 none of them draws a random number, so
+    only a few characters (short_text), and no screen then has rows of dots as clutter. `latin_ratio` of blocks are
+    English paragraphs, URLs or commands in the fonts desktop pages use (latin_lines). At 0 none of them draws a random number, so
     existing seeds give the same screens."""
     corpus = as_corpus(corpus)
     W, H = rng.choice(SCREEN_SIZES)
@@ -273,7 +316,11 @@ def make_screen(rng, corpus, fonts, background_images=(), art_ratio=0.0, icon_ra
         spaced = bool(spaced_ratio) and rng.random() < spaced_ratio
         kind = kind or pick(rng, BLOCK_KINDS)
         short = bool(short_ratio) and kind != "vertical" and rng.random() < short_ratio
-        b = _block(rng, corpus, fonts, kind, W, H, tight, spaced and not short, spaced_gap, spaced_icons, short)
+        block_fonts = fonts
+        if latin_ratio and kind != "title" and rng.random() < latin_ratio:
+            from latin import find_latin_fonts
+            kind, block_fonts = "latin", find_latin_fonts() or fonts
+        b = _block(rng, corpus, block_fonts, kind, W, H, tight, spaced and not short, spaced_gap, spaced_icons, short)
         if b is None:
             continue
         font, size, vertical, spots, (bw, bh), panel, icon_spots = b
@@ -356,6 +403,8 @@ def main():
                     help="share of screens with heart gauges, button glyphs, note tracks or waveforms (not text)")
     ap.add_argument("--short-ratio", type=float, default=0.0,
                     help="share of horizontal blocks whose lines are a few characters: 国, OK, [+], ……。")
+    ap.add_argument("--latin-ratio", type=float, default=0.0,
+                    help="share of blocks that are English paragraphs, URLs or commands, each line labelled whole")
     ap.add_argument("--styled-ratio", type=float, default=0.0,
                     help="chance of a stylized title per screen; blocks get game lettering at 0.4x this")
     ap.add_argument("--draw", action="store_true", help="also write <stem>.boxes.jpg with line boxes drawn")
@@ -371,7 +420,8 @@ def main():
         img, lines = make_screen(rng, corpus, fonts, bgs, art_ratio=args.art_ratio, icon_ratio=args.icon_ratio,
                                  styled_ratio=args.styled_ratio, tight_ratio=args.tight_ratio,
                                  spaced_ratio=args.spaced_ratio, spaced_gap=args.spaced_gap,
-                                 spaced_icons=args.spaced_icons, hud_ratio=args.hud_ratio, short_ratio=args.short_ratio)
+                                 spaced_icons=args.spaced_icons, hud_ratio=args.hud_ratio, short_ratio=args.short_ratio,
+                                 latin_ratio=args.latin_ratio)
         stem = f"{i:06d}"
         img.save(out / f"{stem}.png")
         gt = {"image": f"{stem}.png", "width": img.width, "height": img.height, "lines": lines}

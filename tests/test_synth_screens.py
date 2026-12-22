@@ -3,7 +3,7 @@ import random
 
 from game_ui import draw_hud
 from PIL import Image, ImageFont
-from screens import _spaced_row, short_text
+from screens import _spaced_row, latin_lines, short_text
 
 
 class _Font:
@@ -54,3 +54,9 @@ def test_hud_draws_something_on_every_size_of_screen():
         for k in range(4):  # an element too wide for the screen is left out
             draw_hud(random.Random(seed * 10 + k), img, lambda s: ImageFont.load_default(size=s))
         assert len(img.getcolors(maxcolors=1 << 24)) > 1
+
+
+def test_latin_lines_fit_and_most_hold_several_words():
+    lines = [t for seed in range(60) for t in latin_lines(random.Random(seed), _Font(), 900)]
+    assert all(0 < len(t) * 10 <= 900 for t in lines)
+    assert sum(t.count(" ") >= 3 for t in lines) > len(lines) / 2
