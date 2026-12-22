@@ -123,3 +123,20 @@ def test_gt_read_boxes_widen_like_the_seg_detector():
           "lines": [{"bbox": [10, 10, 60, 30], "is_vertical": False}, {"bbox": [80, 5, 90, 95], "is_vertical": True}]}
     assert gt_read_boxes(gt) == [[8, 8, 62, 32], [79, 4, 91, 96]]   # 0.1 x the thickness (20 / 10 px) on every side
 
+
+def test_stage_times_split_the_latency():
+    engines = pytest.importorskip("engines")
+    evaluate = pytest.importorskip("evaluate")
+
+    class Session:
+        name = "det"
+
+        def run(self, outputs, feeds):
+            return [outputs, feeds]
+
+    timed = engines.TimedSession(Session())
+    assert timed.run(None, {"x": 1}) == [None, {"x": 1}] and timed.ms > 0 and timed.name == "det"
+
+    summary = evaluate.summarize([], [10.0, 20.0], [{"detect": 4.0, "other": 6.0}, {"detect": 8.0, "other": 12.0}])
+    assert summary["ms_detect"] == 6.0 and summary["ms_other"] == 9.0
+    assert "ms_detect" not in evaluate.summarize([], [10.0])  # Hotaru reports no stages

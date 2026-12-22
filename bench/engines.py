@@ -8,6 +8,9 @@ Each engine's `run(image)` takes a BGR uint8 image and returns
     ms         OCR time in milliseconds: run_ocr's wall time for the Python
                package; the server-reported engine time (decode + detect +
                recognize, without HTTP) for Hotaru
+
+After each call, `stages` splits `ms` by model ({'detect', 'horizontal', 'vertical', 'other'}: the time
+inside each ONNX session, and everything else), or is None when the engine doesn't report it.
 """
 
 import json
@@ -18,8 +21,28 @@ import urllib.request
 import cv2
 
 
+class TimedSession:
+    """An ONNX Runtime session that adds up the milliseconds spent in run()."""
+
+    def __init__(self, session):
+        self.session = session
+        self.ms = 0.0
+
+    def __getattr__(self, name):
+        return getattr(self.session, name)
+
+    def run(self, *args, **kwargs):
+        t0 = time.perf_counter()
+        try:
+            return self.session.run(*args, **kwargs)
+        finally:
+            self.ms += (time.perf_counter() - t0) * 1000
+
+
 class PythonEngine:
     """This repo's `meikiocr` package."""
+
+    SESSIONS = {"detect": "det_session", "horizontal": "rec_session", "vertical": "vrec_session"}
 
     def __init__(self, provider=None, det_threshold=None, rec_threshold=0.1, punct_factor=1.0, models=None):
         import os
@@ -27,6 +50,11 @@ class PythonEngine:
         from meikiocr import MeikiOCR
 
         self.ocr = MeikiOCR(provider=provider, **(models or {}))
+        self.timers = {}
+        for stage, attr in self.SESSIONS.items():
+            self.timers[stage] = TimedSession(getattr(self.ocr, attr))
+            setattr(self.ocr, attr, self.timers[stage])
+        self.stages = None
         self.params = dict(det_threshold=det_threshold, rec_threshold=rec_threshold, punct_conf_factor=punct_factor)
         self.det_threshold = det_threshold
         self.describe = {
@@ -35,10 +63,19 @@ class PythonEngine:
             "models": [os.path.basename(self.ocr.model_paths[k]) for k in ("det", "rec", "vrec")],
         }
 
-    def run(self, image):
+    def _timed(self, fn, *args, **kwargs):
+        """(fn's result, its wall time in ms); sets `stages`."""
+        for timer in self.timers.values():
+            timer.ms = 0.0
         t0 = time.perf_counter()
-        results = self.ocr.run_ocr(image, **self.params)
+        out = fn(*args, **kwargs)
         ms = (time.perf_counter() - t0) * 1000
+        self.stages = {stage: timer.ms for stage, timer in self.timers.items()}
+        self.stages["other"] = ms - sum(self.stages.values())
+        return out, ms
+
+    def run(self, image):
+        results, ms = self._timed(self.ocr.run_ocr, image, **self.params)
         # run_ocr results are index-aligned with run_detection's boxes (same deterministic detector call)
         det_boxes = self.ocr.run_detection(image, conf_threshold=self.det_threshold)
         return results, det_boxes, ms
@@ -46,10 +83,9 @@ class PythonEngine:
     def read(self, image, boxes):
         """Recognition only: reads the given line boxes ([x1, y1, x2, y2]) the way run_ocr reads detected ones."""
         det_boxes = [{"bbox": list(b)} for b in boxes]
-        t0 = time.perf_counter()
-        results = self.ocr._recognize_boxes(image, det_boxes, self.params["rec_threshold"],
-                                            self.params["punct_conf_factor"])
-        return results, det_boxes, (time.perf_counter() - t0) * 1000
+        results, ms = self._timed(self.ocr._recognize_boxes, image, det_boxes, self.params["rec_threshold"],
+                                  self.params["punct_conf_factor"])
+        return results, det_boxes, ms
 
 
 def hotaru_to_results(ocr_result):
@@ -78,6 +114,8 @@ def hotaru_to_results(ocr_result):
 
 class HotaruEngine:
     """A running Hotaru server (POST /api/ocr with a PNG body). Uses whatever engine/device it is set to."""
+
+    stages = None  # the server reports one time for the whole read
 
     def __init__(self, url, timeout=120):
         self.url = url.rstrip("/")

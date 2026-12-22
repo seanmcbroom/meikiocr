@@ -58,6 +58,7 @@ Ground-truth JSON per image (`<stem>.json` next to `<stem>.png`):
 | `page_cer` | CER of all lines joined in **output order** vs GT reading order. This is the only metric that penalizes wrong line order |
 | `orientation_acc` | Fraction of matched lines whose `is_vertical` matches the GT |
 | `latency_ms_*` | Wall time of one `run_ocr` call (after `--warmup` calls). Expect about ±10% noise between runs on the same machine |
+| `ms_detect` / `_horizontal` / `_vertical` / `_other` | Mean ms per image inside each model's session, and outside them (pre- and postprocessing). Python engine only. Accuracy runs can share the CPU, but take timings from a run on its own |
 
 Text is NFKC-normalized on both sides before comparison (the model outputs half-width `?` and `50` where games use `？` and `５０`). Use `--no-normalize` for raw scoring.
 

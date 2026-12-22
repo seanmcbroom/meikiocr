@@ -25,6 +25,9 @@ Metrics (see docs/benchmark.md):
                                           order (sensitive to reading order)
     orientation_acc                       is_vertical agreement on matched lines
     latency_ms_p50 / _p95                 time of one OCR call (see engines.py)
+    ms_detect / _horizontal / _vertical / _other
+                                          mean time per image inside each model, and outside them
+                                          (Python engine only)
 
 --hotaru URL scores a running Hotaru server instead of this repo's package
 (docs/benchmark.md has the scratch-server recipe). --gray converts every image
@@ -58,7 +61,8 @@ IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
 # Summary keys where lower is better (used to colour --compare output).
 LOWER_IS_BETTER = {"line_cer", "line_cer_horizontal", "line_cer_vertical", "page_cer",
                    "line_cer_small", "line_cer_medium", "line_cer_large",
-                   "latency_ms_p50", "latency_ms_p95", "latency_ms_mean"}
+                   "latency_ms_p50", "latency_ms_p95", "latency_ms_mean",
+                   "ms_detect", "ms_horizontal", "ms_vertical", "ms_other"}
 
 
 def git_commit():
@@ -182,7 +186,7 @@ def evaluate_image(gt, results, det_boxes, iou_threshold, normalize=True):
     return stats
 
 
-def summarize(per_image, latencies):
+def summarize(per_image, latencies, stages=()):
     tot = lambda k: sum(s[k] for s in per_image)  # noqa: E731
     gt_lines, pred_lines, matched = tot("gt_lines"), tot("pred_lines"), tot("matched")
     ch = {k: sum(s["chars"][k] for s in per_image) for k in ("h", "v")}
@@ -216,6 +220,7 @@ def summarize(per_image, latencies):
         "latency_ms_mean": div(sum(latencies), len(latencies)),
         "latency_ms_p50": percentile(latencies, 50),
         "latency_ms_p95": percentile(latencies, 95),
+        **({f"ms_{k}": sum(s[k] for s in stages) / len(stages) for k in stages[0]} if stages else {}),
     }
 
 
@@ -285,11 +290,13 @@ def main():
     for _ in range(args.warmup):
         engine.run(first)
 
-    per_image, latencies, predictions = [], [], {}
+    per_image, latencies, stages, predictions = [], [], [], {}
     for path, gt in items:
         image = load(path)
         results, det_boxes, ms = engine.read(image, gt_read_boxes(gt)) if args.gt_boxes else engine.run(image)
         latencies.append(ms)
+        if engine.stages:
+            stages.append(engine.stages)
         if args.dump_predictions:
             predictions[path.name] = results
         stats = evaluate_image(gt, results, det_boxes, args.iou, normalize=not args.no_normalize)
@@ -297,7 +304,7 @@ def main():
         stats["latency_ms"] = latencies[-1]
         per_image.append(stats)
 
-    summary = summarize(per_image, latencies)
+    summary = summarize(per_image, latencies, stages)
     report = {
         "meta": {
             "date": datetime.datetime.now().isoformat(timespec="seconds"),
