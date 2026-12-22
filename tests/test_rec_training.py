@@ -121,18 +121,19 @@ def test_exported_decoding_contract():
 
     lut = [0x3042, 0x3044, 0x3046]
     for vertical in (False, True):
-        exp = model_mod.Exported(Fake(vertical), lut, 24)
+        exp = model_mod.Exported(Fake(vertical), lut)
         h, w = (480, 32) if vertical else (32, 960)
         codes, boxes, scores = exp(torch.zeros(2, 3, h, w), torch.tensor([[w, h]]))
-        assert codes.shape == (2, 24) and boxes.shape == (2, 24, 4) and scores.shape == (2, 24)
+        k = 60 if vertical else 120  # half the slots
+        assert codes.shape == (2, k) and boxes.shape == (2, k, 4) and scores.shape == (2, k)
         assert codes[0, 0] == 0x3044 and codes[0, 1] == 0x3046            # sorted by score
         assert scores[0, 2] < 1e-3                                           # the non-peak slot is suppressed
         expect = [0, 14, 32, 30] if vertical else [14, 0, 30, 32]
         assert boxes[0, 0].tolist() == pytest.approx(expect, abs=1e-4)
-        # an input with fewer slots than outputs: the same characters, the same number of outputs
+        # a shorter input: the same characters, fewer outputs
         sh, sw = (96, 32) if vertical else (32, 96)
         codes, short, scores = exp(torch.zeros(2, 3, sh, sw), torch.tensor([[sw, sh]]))
-        assert codes.shape == (2, 24) and codes[0, :2].tolist() == [0x3044, 0x3046]
+        assert codes.shape == (2, 12) and codes[0, :2].tolist() == [0x3044, 0x3046]
         assert short[0, 0].tolist() == pytest.approx(expect, abs=1e-4) and scores[0, 2] < 1e-3
         # boxes follow orig_target_sizes, like the upstream models
         _, boxes2, _ = exp(torch.zeros(1, 3, h, w), torch.tensor([[w * 2, h * 2]]))
@@ -192,7 +193,7 @@ def test_classifying_only_peaks_reads_the_same_characters(vertical):
     torch.manual_seed(0)
     model = model_mod.Recognizer(50, vertical, dim=32, layers=1).eval()
     torch.nn.init.constant_(model.heat.bias, 0.0)
-    exp = model_mod.Exported(model, range(100, 150), 480)  # more outputs than slots: every peak is kept
+    exp = model_mod.Exported(model, range(100, 150))
     x = torch.rand(2, 3, 480, 32) if vertical else torch.rand(2, 3, 32, 480)
     size = torch.tensor([[x.shape[3], x.shape[2]]])
     with torch.no_grad():

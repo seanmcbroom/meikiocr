@@ -1015,24 +1015,17 @@ class MeikiOCR:
 
         content = [crop.shape[0 if is_vertical else 1] for crop in crops]
         order = []  # the pieces in the order they are read
-        all_labels_chunks, all_boxes_chunks, all_scores_chunks = [], [], []
+        raw = [], [], []  # labels, boxes and scores of each piece; how many depends on its input's length
         for length, pieces in _plan_batches(content, self.vrec_lengths if is_vertical else self.rec_lengths,
                                             self.max_batch_size):
             size = (length, INPUT_VREC_WIDTH) if is_vertical else (INPUT_REC_HEIGHT, length)
             batch_chunk = _pack_batch([crops[i] for i in pieces], *size)
-            labels_chunk, boxes_chunk, scores_chunk = self._run_recognition_inference(batch_chunk, is_vertical)
             order += pieces
-            all_labels_chunks.append(labels_chunk)
-            all_boxes_chunks.append(boxes_chunk)
-            all_scores_chunks.append(scores_chunk)
+            for rows, chunk in zip(raw, self._run_recognition_inference(batch_chunk, is_vertical)):
+                rows.extend(chunk)
 
-        all_rec_raw = (
-            np.concatenate(all_labels_chunks, axis=0),
-            np.concatenate(all_boxes_chunks, axis=0),
-            np.concatenate(all_scores_chunks, axis=0)
-        )
         self._postprocess_recognition_results(
-            all_rec_raw, [valid_indices[i] for i in order], [crop_metadata[i] for i in order], rec_threshold, results,
+            raw, [valid_indices[i] for i in order], [crop_metadata[i] for i in order], rec_threshold, results,
             punct_conf_factor, is_vertical
         )
 

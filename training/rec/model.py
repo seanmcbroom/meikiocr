@@ -11,10 +11,12 @@ Vertical inputs ([N, 3, 480, 32]) are transposed to [N, 3, 32, 480] and read by 
 `Exported` wraps it in the upstream recognizers' ONNX contract, so it drops into meikiocr and Hotaru
 unchanged: inputs `images` [N, 3, H, W] (BGR in [0, 1]) and `orig_target_sizes` int64 [1, 2]
 ([W, H]; boxes are scaled to it), outputs `char_codes` int64 [N, K], `boxes` float32 [N, K, 4] (x1, y1,
-x2, y2) and `scores` float32 [N, K], sorted by score (K = 48 horizontal, 24 vertical). Decoding is in
+x2, y2) and `scores` float32 [N, K], sorted by score. Decoding is in
 the graph: a slot is a character when its heat is a local maximum (MaxPool), and its score is
-heat * class probability. Only the K hottest peaks are classified: the class head is the model's largest
-layer, and most slots hold no character. The input may be any multiple of 32 long, up to 960 (vertical: 480).
+heat * class probability. K is half the slots (120 for a 960 px input), as two peaks can't be neighbours: every
+peak is reported, where the upstream models stop at 48 (24 vertical) and cut dense Latin lines short. Only those
+K slots are classified, the class head being the model's largest layer. The input may be any multiple of 32 long,
+up to 960 (vertical: 480).
 """
 
 import math
@@ -117,9 +119,9 @@ class Recognizer(nn.Module):
 class Exported(nn.Module):
     """The ONNX contract of the upstream recognizers (see the module docstring)."""
 
-    def __init__(self, model, lut, top_k):
+    def __init__(self, model, lut):
         super().__init__()
-        self.model, self.top_k = model, top_k
+        self.model = model
         self.register_buffer("lut", torch.as_tensor(lut, dtype=torch.int64))
 
     def forward(self, images, orig_target_sizes):
@@ -127,10 +129,8 @@ class Exported(nn.Module):
         heat = torch.sigmoid(self.model.heat(f).squeeze(-1))                        # [N, T]
         reg = self.model.reg(f)
         peak = (heat == F.max_pool1d(heat[:, None], 3, 1, 1)[:, 0]).to(heat.dtype)
-        # the K hottest peaks. Padding with K empty slots keeps K outputs for inputs shorter than K slots; an
-        # empty slot reads the last real one, at score 0
-        hot, slot = F.pad(heat * peak, (0, self.top_k)).topk(self.top_k, dim=1)     # [N, K]
-        slot = torch.minimum(slot, torch.full_like(slot, 1) * (heat.shape[1] - 1))
+        k = heat.shape[1] // 2
+        hot, slot = (heat * peak).topk(k, dim=1)                                    # [N, K]: every peak, then slots at 0
         cls = self.model.cls(f.gather(1, slot[..., None].expand(-1, -1, f.shape[2])))
         prob, idx = torch.softmax(cls, -1).max(-1)                                  # [N, K]
         score = hot * prob
@@ -148,7 +148,7 @@ class Exported(nn.Module):
         size = orig_target_sizes.to(boxes.dtype)[0]                                # [W, H]
         scale = torch.stack([size[0] / in_w, size[1] / in_h, size[0] / in_w, size[1] / in_h])
         boxes = boxes * scale
-        top, order = score.topk(self.top_k, dim=1)
+        top, order = score.topk(k, dim=1)
         codes = self.lut[idx.gather(1, order)]
         boxes = boxes.gather(1, slot.gather(1, order)[..., None].expand(-1, -1, 4))
         return codes, boxes, top

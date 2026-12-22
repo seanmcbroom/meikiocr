@@ -221,7 +221,7 @@ def main():
     val_dir = args.val_data or str(ROOT / "bench" / "data" / ("rec-val-v" if args.vertical else "rec-val-h"))
     val = load_val(val_dir, args.vertical, args.val_limit) if Path(val_dir).is_dir() else []
     ocr = MeikiOCR(provider="CPUExecutionProvider")
-    exported = Exported(model, lut, 24 if args.vertical else 48).cuda()
+    exported = Exported(model, lut).cuda()
     student = TorchSession(exported, "cuda")
     key = "vrec_session" if args.vertical else "rec_session"
     if val and start == 0:

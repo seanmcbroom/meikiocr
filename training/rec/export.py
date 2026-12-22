@@ -6,7 +6,8 @@ Export a trained recognizer checkpoint to ONNX in the upstream recognizers' cont
 
 The file drops into meikiocr (MeikiOCR(vrec_model=...) / rec_model=...) and Hotaru unchanged:
 inputs `images` float32 [N, 3, H, W] and `orig_target_sizes` int64 [1, 2]; outputs `char_codes`
-int64 [N, K], `boxes` float32 [N, K, 4], `scores` float32 [N, K] (K = 24 vertical, 48 horizontal).
+int64 [N, K], `boxes` float32 [N, K, 4], `scores` float32 [N, K]. K is an eighth of the input's length (120 at
+960), enough for every character the model finds; the upstream models report at most 48 (24 vertical).
 Unlike the upstream models', the length axis (W, or H for a vertical model) is dynamic: any multiple of 32 up
 to 960 (480), so the pipeline needn't pad a short line to the full length. `orig_target_sizes` is then the
 input's own [W, H].
@@ -40,8 +41,7 @@ def main():
     model = Recognizer(len(lut), vertical, cfg.get("width", 1.0), cfg.get("dim", 192), cfg.get("layers", 2))
     model.load_state_dict(ck["model"])
     model.eval()
-    top_k = 24 if vertical else 48
-    exported = Exported(model, lut, top_k).eval()
+    exported = Exported(model, lut).eval()
 
     full = 480 if vertical else 960
     shape = lambda length: (length, 32) if vertical else (32, length)  # noqa: E731  (H, W)
@@ -52,8 +52,8 @@ def main():
                       output_names=["char_codes", "boxes", "scores"],
                       # orig_target_sizes: Hotaru passes one row per image, meikiocr one row for the batch (as the
                       # upstream models allow); its own symbol, so it needn't equal N
-                      dynamic_axes={"images": {0: "N", (2 if vertical else 3): "L"}, "orig_target_sizes": {0: "S"}, "char_codes": {0: "N"},
-                                    "boxes": {0: "N"}, "scores": {0: "N"}},
+                      dynamic_axes={"images": {0: "N", (2 if vertical else 3): "L"}, "orig_target_sizes": {0: "S"},
+                                    "char_codes": {0: "N", 1: "K"}, "boxes": {0: "N", 1: "K"}, "scores": {0: "N", 1: "K"}},
                       opset_version=args.opset, dynamo=False)
 
     import onnx
@@ -78,7 +78,8 @@ def main():
         with torch.no_grad():
             ref = [t.numpy() for t in exported(x, size)]
         got = sess.run(None, {"images": x.numpy(), "orig_target_sizes": size.numpy()})
-        assert got[0].shape == (n, top_k) and got[1].shape == (n, top_k, 4) and got[2].shape == (n, top_k)
+        k = length // 8
+        assert got[0].shape == (n, k) and got[1].shape == (n, k, 4) and got[2].shape == (n, k)
         worst = max(worst, float(np.abs(got[2] - ref[2]).max()))
         # codes/boxes may differ only where scores tie (e.g. all-zero slots)
         live = ref[2] > 1e-3
