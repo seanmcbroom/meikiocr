@@ -23,7 +23,10 @@ from meikiocr.ocr import (
     group_blocks,
     _fix_swapped_pairs,
     _map_char_box,
+    _input_lengths,
     _nms_1d,
+    _pack_batch,
+    _plan_batches,
     _plan_horizontal_segments,
     _plan_vertical_segments,
     _reading_order,
@@ -559,3 +562,30 @@ def test_furigana_lines():
     # kana lines over a kana line aren't furigana
     assert _furigana_lines([{"text": "ありがとう", "bbox": [0, 100, 200, 130], "is_vertical": False},
                             {"text": "ひさ", "bbox": [10, 85, 40, 98], "is_vertical": False}]) == set()
+
+
+# --- recognizer input lengths ----------------------------------------------------
+
+class TestInputLengths:
+    def test_fixed_models_keep_their_length_and_dynamic_ones_get_the_choices(self):
+        assert _input_lengths(960, (160, 320)) == (960,)
+        assert _input_lengths("L", (160, 320)) == (160, 320)
+        assert _input_lengths(None, [160, 320]) == (160, 320)
+
+    def test_each_piece_gets_the_shortest_length_that_holds_it(self):
+        got = _plan_batches([500, 160, 10, 161, 960], (160, 320, 480, 640, 960), 8)
+        assert got == [(160, [1, 2]), (320, [3]), (640, [0]), (960, [4])]
+
+    def test_one_length_keeps_the_original_order_and_chunks(self):
+        assert _plan_batches([900, 5, 300, 7, 960], (960,), 2) == [(960, [0, 1]), (960, [2, 3]), (960, [4])]
+
+    def test_no_pieces(self):
+        assert _plan_batches([], (160, 320), 8) == []
+
+    def test_pack_batch_pads_right_and_below(self):
+        crops = [np.full((2, 3, 3), 255, np.uint8), np.arange(24, dtype=np.uint8).reshape(4, 2, 3)]
+        t = _pack_batch(crops, 4, 5)
+        assert t.shape == (2, 3, 4, 5) and t.dtype == np.float32 and t.flags["C_CONTIGUOUS"]
+        assert (t[0, :, :2, :3] == 1).all() and t[0].sum() == 3 * 2 * 3
+        assert np.array_equal(t[1, :, :, :2], (crops[1].astype(np.float32) / 255.0).transpose(2, 0, 1))
+        assert (t[1, :, :, 2:] == 0).all()

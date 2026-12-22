@@ -40,6 +40,13 @@ INPUT_VREC_HEIGHT = 480
 VREC_MAX_CONTENT_HEIGHT = 320
 VREC_OVERLAP_PX = 64  # Overlap strictly by 64px in the scaled space
 
+# Input lengths (along the line) for a recognizer whose ONNX length axis is dynamic (the students from
+# training/rec/): each piece is padded to the shortest that holds it. Text fills 25-40% of the full length on
+# real screens, and the time a recognizer takes grows with its length. A model with a fixed length (upstream's)
+# always gets that length.
+HREC_LENGTHS = (160, 320, 480, 640, 960)
+VREC_LENGTHS = (160, 320, 480)
+
 # A detected line box mostly inside a larger one of about the same thickness is
 # the same line found twice. A much thicker box spans several lines, so a line
 # inside it is kept.
@@ -172,6 +179,37 @@ def _plan_horizontal_segments(x1, x2, line_h, max_chars=None, overlap=None):
         if sx2 - sx1 >= 2:
             pieces.append((sx1, sx2))
     return pieces
+
+
+def _input_lengths(length_dim, choices):
+    """The input lengths to use for a recognizer whose ONNX length dimension is `length_dim`: that one when it's
+    fixed (an int), else `choices` (a dynamic dimension is a name or None)."""
+    return (length_dim,) if isinstance(length_dim, int) else tuple(choices)
+
+
+def _plan_batches(content_lengths, input_lengths, max_batch_size):
+    """Groups recognizer pieces into batches of one input length each.
+
+    `content_lengths[i]` is piece i's length without padding. Each piece goes to the shortest of
+    `input_lengths` (ascending) that holds it. Returns [(input length, [piece indices])], shortest first,
+    with the pieces of a length in their original order.
+    """
+    groups = {}
+    for i, n in enumerate(content_lengths):
+        length = next((l for l in input_lengths if n <= l), input_lengths[-1])
+        groups.setdefault(length, []).append(i)
+    return [(length, idx[k:k + max_batch_size]) for length, idx in sorted(groups.items())
+            for k in range(0, len(idx), max_batch_size)]
+
+
+def _pack_batch(crops, height, width):
+    """Stacks BGR uint8 crops (each at most height x width) into a float32 [N, 3, height, width] tensor in
+    [0, 1], each at the top left and zero-padded."""
+    padded = np.zeros((len(crops), height, width, 3), np.uint8)
+    for i, crop in enumerate(crops):
+        padded[i, :crop.shape[0], :crop.shape[1]] = crop
+    tensor = np.empty((len(crops), 3, height, width), np.float32)
+    return np.divide(padded.transpose(0, 3, 1, 2), np.float32(255.0), out=tensor)
 
 
 def _map_char_box(box, meta, is_vertical):
@@ -734,6 +772,8 @@ class MeikiOCR:
         # a single 4-D output (a text-kernel map) means a segmentation detector; else D-FINE boxes
         det_outputs = self.det_session.get_outputs()
         self.det_kind = 'seg' if len(det_outputs) == 1 and len(det_outputs[0].shape) == 4 else 'dfine'
+        self.rec_lengths = _input_lengths(self.rec_session.get_inputs()[0].shape[3], HREC_LENGTHS)
+        self.vrec_lengths = _input_lengths(self.vrec_session.get_inputs()[0].shape[2], VREC_LENGTHS)
         self.vrec_seg_crop = _vrec_seg_crop(self.vrec_session.get_modelmeta().custom_metadata_map)
         self.max_batch_size = max_batch_size
         logger.info(f"meikiocr initialized on: {self.active_provider}; max_batch_size = {self.max_batch_size}")
@@ -741,10 +781,12 @@ class MeikiOCR:
             self.warmup()
 
     def warmup(self):
-        """Runs the detector and both recognizers once on blank inputs (see `warmup` in __init__)."""
+        """Runs the detector and both recognizers (at each input length) on blank inputs (see `warmup` in __init__)."""
         self.run_detection(np.zeros((INPUT_DET_HEIGHT, INPUT_DET_WIDTH, 3), np.uint8))
-        self._run_recognition_inference(np.zeros((1, 3, INPUT_REC_HEIGHT, INPUT_REC_WIDTH), np.float32), False)
-        self._run_recognition_inference(np.zeros((1, 3, INPUT_VREC_HEIGHT, INPUT_VREC_WIDTH), np.float32), True)
+        for length in self.rec_lengths:
+            self._run_recognition_inference(np.zeros((1, 3, INPUT_REC_HEIGHT, length), np.float32), False)
+        for length in self.vrec_lengths:
+            self._run_recognition_inference(np.zeros((1, 3, length, INPUT_VREC_WIDTH), np.float32), True)
 
     def run_ocr(self, image, det_threshold=None, rec_threshold=0.1, punct_conf_factor=1.0, region=None):
         """
@@ -912,16 +954,9 @@ class MeikiOCR:
             h, w = image.shape[:2]
             is_vertical = h > w
 
-            rec_batch, valid_indices, crop_metadata = self._preprocess_for_recognition(
-                image, [text_boxes[i]], [0], is_vertical
-            )
-            if rec_batch is None:
-                continue
-
-            rec_raw = self._run_recognition_inference(rec_batch, is_vertical)
             temp_results = [{'text': '', 'chars': [], 'is_vertical': False}]
-            self._postprocess_recognition_results(
-                rec_raw, valid_indices, crop_metadata, conf_threshold, temp_results, punct_conf_factor, is_vertical
+            self._process_recognition_pipeline(
+                image, [text_boxes[i]], [0], temp_results, conf_threshold, punct_conf_factor, is_vertical
             )
             results[i] = temp_results[0]
 
@@ -973,15 +1008,20 @@ class MeikiOCR:
         return _reading_order(text_boxes)
 
     def _process_recognition_pipeline(self, image, text_boxes, indices, results, rec_threshold, punct_conf_factor, is_vertical):
-        rec_batch, valid_indices, crop_metadata = self._preprocess_for_recognition(image, text_boxes, indices, is_vertical)
+        crops, valid_indices, crop_metadata = self._preprocess_for_recognition(image, text_boxes, indices, is_vertical)
 
-        if rec_batch is None:
+        if not crops:
             return
 
+        content = [crop.shape[0 if is_vertical else 1] for crop in crops]
+        order = []  # the pieces in the order they are read
         all_labels_chunks, all_boxes_chunks, all_scores_chunks = [], [], []
-        for i in range(0, len(rec_batch), self.max_batch_size):
-            batch_chunk = rec_batch[i:i + self.max_batch_size]
+        for length, pieces in _plan_batches(content, self.vrec_lengths if is_vertical else self.rec_lengths,
+                                            self.max_batch_size):
+            size = (length, INPUT_VREC_WIDTH) if is_vertical else (INPUT_REC_HEIGHT, length)
+            batch_chunk = _pack_batch([crops[i] for i in pieces], *size)
             labels_chunk, boxes_chunk, scores_chunk = self._run_recognition_inference(batch_chunk, is_vertical)
+            order += pieces
             all_labels_chunks.append(labels_chunk)
             all_boxes_chunks.append(boxes_chunk)
             all_scores_chunks.append(scores_chunk)
@@ -992,11 +1032,14 @@ class MeikiOCR:
             np.concatenate(all_scores_chunks, axis=0)
         )
         self._postprocess_recognition_results(
-            all_rec_raw, valid_indices, crop_metadata, rec_threshold, results, punct_conf_factor, is_vertical
+            all_rec_raw, [valid_indices[i] for i in order], [crop_metadata[i] for i in order], rec_threshold, results,
+            punct_conf_factor, is_vertical
         )
 
     def _preprocess_for_recognition(self, image, text_boxes, indices, is_vertical):
-        tensors, valid_indices, crop_metadata = [], [], []
+        """Cuts the boxes into recognizer pieces, resized but not padded. Returns three parallel lists: the uint8
+        crops, each one's index in text_boxes, and its crop_metadata."""
+        crops, valid_indices, crop_metadata = [], [], []
 
         for i in indices:
             tb = text_boxes[i]
@@ -1019,11 +1062,7 @@ class MeikiOCR:
                         new_h = int(round(new_h * scale_w))
 
                     resized = cv2.resize(piece, (new_w, new_h), interpolation=_crop_interpolation(piece.shape[0], new_h))
-                    pad_w, pad_h = INPUT_REC_WIDTH - new_w, INPUT_REC_HEIGHT - new_h
-                    padded = np.pad(resized, ((0, pad_h), (0, pad_w), (0, 0)), constant_values=0)
-
-                    tensor = (padded.astype(np.float32) / 255.0).transpose(2, 0, 1)
-                    tensors.append(tensor)
+                    crops.append(resized)
                     valid_indices.append(i)
                     crop_metadata.append({'orig_bbox': [sx1, y1, sx2, y2], 'effective_w': new_w, 'effective_h': new_h})
 
@@ -1047,16 +1086,11 @@ class MeikiOCR:
                     seg_new_h = min(int(round(seg_h * scale)), max_h_scaled)
                     resized = cv2.resize(segment_crop, (INPUT_VREC_WIDTH, seg_new_h),
                                          interpolation=_crop_interpolation(seg_h, seg_new_h))
-
-                    pad_h = INPUT_VREC_HEIGHT - seg_new_h
-                    padded = np.pad(resized, ((0, pad_h), (0, 0), (0, 0)), constant_values=0)
-
-                    tensor = (padded.astype(np.float32) / 255.0).transpose(2, 0, 1)
-                    tensors.append(tensor)
+                    crops.append(resized)
                     valid_indices.append(i)
 
                     logger.debug(
-                        f"  -> Segment {seg_idx}: sy1={sy1}, sy2={sy2}, content_h={seg_new_h}, pad_bottom={pad_h}")
+                        f"  -> Segment {seg_idx}: sy1={sy1}, sy2={sy2}, content_h={seg_new_h}")
 
                     crop_metadata.append({
                         'orig_bbox': [x1, sy1, x2, sy2],
@@ -1065,17 +1099,13 @@ class MeikiOCR:
                         'segment_idx': seg_idx
                     })
 
-        if not tensors: return None, [], []
-        return np.stack(tensors, axis=0), valid_indices, crop_metadata
+        return crops, valid_indices, crop_metadata
 
     def _run_recognition_inference(self, batch_tensor, is_vertical):
-        if batch_tensor is None: return []
-        if not is_vertical:
-            orig_size = np.array([[INPUT_REC_WIDTH, INPUT_REC_HEIGHT]], dtype=np.int64)
-            return self.rec_session.run(None, {"images": batch_tensor, "orig_target_sizes": orig_size})
-        else:
-            orig_size = np.array([[INPUT_VREC_WIDTH, INPUT_VREC_HEIGHT]], dtype=np.int64)
-            return self.vrec_session.run(None, {"images": batch_tensor, "orig_target_sizes": orig_size})
+        height, width = batch_tensor.shape[2:]  # boxes come back in the tensor's own pixels
+        orig_size = np.array([[width, height]], dtype=np.int64)
+        session = self.vrec_session if is_vertical else self.rec_session
+        return session.run(None, {"images": batch_tensor, "orig_target_sizes": orig_size})
 
     def _postprocess_recognition_results(self, raw_rec_outputs, valid_indices, crop_metadata, rec_conf_threshold,
                                          results, punct_conf_factor, is_vertical):
