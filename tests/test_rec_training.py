@@ -99,11 +99,17 @@ def test_exported_decoding_contract():
     model_mod = _load("model")
 
     class Fake(torch.nn.Module):
+        """Slot features are the heads' outputs side by side: heat, 3 classes, 4 box values."""
+
         def __init__(self, vertical):
             super().__init__()
             self.vertical, self.stride = vertical, 4
 
-        def forward(self, x):
+        heat = staticmethod(lambda f: f[..., :1])
+        cls = staticmethod(lambda f: f[..., 1:4])
+        reg = staticmethod(lambda f: f[..., 4:])
+
+        def encode(self, x):
             T = (x.shape[2] if self.vertical else x.shape[3]) // 4
             heat = torch.full((x.shape[0], T), -10.0)
             heat[0, 5], heat[0, 6], heat[0, 20] = 3.0, 1.0, 2.0  # slot 6 is not a peak
@@ -111,7 +117,7 @@ def test_exported_decoding_contract():
             cls[0, 5, 1] = cls[0, 20, 2] = 10.0
             reg = torch.zeros(x.shape[0], T, 4)
             reg[0, 5] = torch.tensor([0.25, 0.25, 0.0, 1.0])  # 8 px either side of centre 22, across 0..32
-            return heat, cls, reg
+            return torch.cat([heat[..., None], cls, reg], -1)
 
     lut = [0x3042, 0x3044, 0x3046]
     for vertical in (False, True):
@@ -123,6 +129,11 @@ def test_exported_decoding_contract():
         assert scores[0, 2] < 1e-3                                           # the non-peak slot is suppressed
         expect = [0, 14, 32, 30] if vertical else [14, 0, 30, 32]
         assert boxes[0, 0].tolist() == pytest.approx(expect, abs=1e-4)
+        # an input with fewer slots than outputs: the same characters, the same number of outputs
+        sh, sw = (96, 32) if vertical else (32, 96)
+        codes, short, scores = exp(torch.zeros(2, 3, sh, sw), torch.tensor([[sw, sh]]))
+        assert codes.shape == (2, 24) and codes[0, :2].tolist() == [0x3044, 0x3046]
+        assert short[0, 0].tolist() == pytest.approx(expect, abs=1e-4) and scores[0, 2] < 1e-3
         # boxes follow orig_target_sizes, like the upstream models
         _, boxes2, _ = exp(torch.zeros(1, 3, h, w), torch.tensor([[w * 2, h * 2]]))
         assert boxes2[0, 0].tolist() == pytest.approx([2 * v for v in expect], abs=1e-4)
@@ -173,3 +184,33 @@ def test_pseudo_lines_never_include_benchmark_lines():
     sampler = data.LineSampler(False, vocab, exclude={"あいうえおかきくけこ"}, **(kw | {"pseudo": recs}))
     assert ["".join(c for c, _ in chars) for _, chars, _ in sampler.pseudo_lines] == ["かきくけこあい"]
 
+
+@pytest.mark.parametrize("vertical", [True, False])
+def test_classifying_only_peaks_reads_the_same_characters(vertical):
+    torch = pytest.importorskip("torch")
+    model_mod = _load("model")
+    torch.manual_seed(0)
+    model = model_mod.Recognizer(50, vertical, dim=32, layers=1).eval()
+    torch.nn.init.constant_(model.heat.bias, 0.0)
+    exp = model_mod.Exported(model, range(100, 150), 480)  # more outputs than slots: every peak is kept
+    x = torch.rand(2, 3, 480, 32) if vertical else torch.rand(2, 3, 32, 480)
+    size = torch.tensor([[x.shape[3], x.shape[2]]])
+    with torch.no_grad():
+        codes, _, scores = exp(x, size)
+        heat, cls, _ = model(x)
+    heat = torch.sigmoid(heat)
+    peak = heat == torch.nn.functional.max_pool1d(heat[:, None], 3, 1, 1)[:, 0]
+    prob, idx = torch.softmax(cls, -1).max(-1)
+    for n in range(2):  # against scoring every slot
+        want = sorted(((heat * prob)[n][peak[n]]).tolist(), reverse=True)
+        assert scores[n, :len(want)].tolist() == pytest.approx(want, abs=1e-5) and scores[n, len(want):].sum() == 0
+        assert sorted(codes[n, :len(want)].tolist()) == sorted((idx[n][peak[n]] + 100).tolist())
+
+
+def test_written_out_encoder_matches_pytorchs():
+    torch = pytest.importorskip("torch")
+    model = _load("model").Recognizer(5, False, dim=32, layers=2).eval()
+    x = torch.rand(2, 3, 32, 320)
+    with torch.no_grad():
+        f = model.proj(model.backbone((x - 0.5) / 0.25).flatten(2)).transpose(1, 2) + model.pos[:, :80]
+        assert torch.allclose(model.encode(x), model.norm(model.encoder(f)), atol=1e-5)

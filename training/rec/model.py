@@ -11,9 +11,10 @@ Vertical inputs ([N, 3, 480, 32]) are transposed to [N, 3, 32, 480] and read by 
 `Exported` wraps it in the upstream recognizers' ONNX contract, so it drops into meikiocr and Hotaru
 unchanged: inputs `images` [N, 3, H, W] (BGR in [0, 1]) and `orig_target_sizes` int64 [1, 2]
 ([W, H]; boxes are scaled to it), outputs `char_codes` int64 [N, K], `boxes` float32 [N, K, 4] (x1, y1,
-x2, y2) and `scores` float32 [N, K], top-K by score (K = 48 horizontal, 24 vertical). Decoding is in
+x2, y2) and `scores` float32 [N, K], sorted by score (K = 48 horizontal, 24 vertical). Decoding is in
 the graph: a slot is a character when its heat is a local maximum (MaxPool), and its score is
-heat * class probability.
+heat * class probability. Only the K hottest peaks are classified: the class head is the model's largest
+layer, and most slots hold no character. The input may be any multiple of 32 long, up to 960 (vertical: 480).
 """
 
 import math
@@ -39,6 +40,18 @@ class InvertedResidual(nn.Module):
     def forward(self, x):
         y = self.block(x)
         return x + y if self.use_res else y
+
+
+def encoder_layer(layer, x):
+    """What `layer` (a pre-norm nn.TransformerEncoderLayer) computes in eval mode, on x [N, T, D]. Written out
+    because nn.MultiheadAttention's reshapes fix T at the traced length when exported to ONNX."""
+    attn = layer.self_attn
+    n, t, d = x.shape
+    qkv = F.linear(layer.norm1(x), attn.in_proj_weight, attn.in_proj_bias)
+    q, k, v = qkv.reshape(n, t, 3, attn.num_heads, attn.head_dim).permute(2, 0, 3, 1, 4).unbind(0)  # [N, heads, T, D/heads]
+    weights = torch.softmax(q @ k.transpose(-2, -1) / math.sqrt(attn.head_dim), -1)
+    x = x + attn.out_proj((weights @ v).transpose(1, 2).reshape(n, t, d))
+    return x + layer.linear2(layer.activation(layer.linear1(layer.norm2(x))))
 
 
 class Recognizer(nn.Module):
@@ -80,15 +93,24 @@ class Recognizer(nn.Module):
         pe[:, 0::2], pe[:, 1::2] = torch.sin(pos * div), torch.cos(pos * div)
         return pe[None]
 
-    def forward(self, x):
-        """x: [N, 3, H, W] BGR in [0, 1] -> heat logits [N, T], class logits [N, T, C], reg [N, T, 4]."""
+    def encode(self, x):
+        """x: [N, 3, H, W] BGR in [0, 1] -> slot features [N, T, D], which the heads read."""
         if self.vertical:
             x = x.transpose(2, 3)  # [N, 3, 32, 480]: the column read left to right
         x = (x - 0.5) / 0.25
         f = self.backbone(x)                       # [N, C, 1, T]
         f = self.proj(f.flatten(2))                # [N, D, T]
         f = f.transpose(1, 2) + self.pos[:, :f.shape[2]]
-        f = self.norm(self.encoder(f))
+        if self.training:
+            f = self.encoder(f)
+        else:
+            for layer in self.encoder.layers:
+                f = encoder_layer(layer, f)
+        return self.norm(f)
+
+    def forward(self, x):
+        """x: [N, 3, H, W] BGR in [0, 1] -> heat logits [N, T], class logits [N, T, C], reg [N, T, 4]."""
+        f = self.encode(x)
         return self.heat(f).squeeze(-1), self.cls(f), self.reg(f)
 
 
@@ -101,11 +123,17 @@ class Exported(nn.Module):
         self.register_buffer("lut", torch.as_tensor(lut, dtype=torch.int64))
 
     def forward(self, images, orig_target_sizes):
-        heat, cls, reg = self.model(images)
-        heat = torch.sigmoid(heat)                                                  # [N, T]
+        f = self.model.encode(images)                                               # [N, T, D]
+        heat = torch.sigmoid(self.model.heat(f).squeeze(-1))                        # [N, T]
+        reg = self.model.reg(f)
         peak = (heat == F.max_pool1d(heat[:, None], 3, 1, 1)[:, 0]).to(heat.dtype)
-        prob, idx = torch.softmax(cls, -1).max(-1)                                  # [N, T]
-        score = heat * peak * prob
+        # the K hottest peaks. Padding with K empty slots keeps K outputs for inputs shorter than K slots; an
+        # empty slot reads the last real one, at score 0
+        hot, slot = F.pad(heat * peak, (0, self.top_k)).topk(self.top_k, dim=1)     # [N, K]
+        slot = torch.minimum(slot, torch.full_like(slot, 1) * (heat.shape[1] - 1))
+        cls = self.model.cls(f.gather(1, slot[..., None].expand(-1, -1, f.shape[2])))
+        prob, idx = torch.softmax(cls, -1).max(-1)                                  # [N, K]
+        score = hot * prob
         s = self.model.stride
         centre = (torch.arange(heat.shape[1], device=heat.device, dtype=heat.dtype) + 0.5) * s
         r = reg * THICKNESS
@@ -120,8 +148,7 @@ class Exported(nn.Module):
         size = orig_target_sizes.to(boxes.dtype)[0]                                # [W, H]
         scale = torch.stack([size[0] / in_w, size[1] / in_h, size[0] / in_w, size[1] / in_h])
         boxes = boxes * scale
-        k = min(self.top_k, heat.shape[1])
-        top, order = score.topk(k, dim=1)
+        top, order = score.topk(self.top_k, dim=1)
         codes = self.lut[idx.gather(1, order)]
-        boxes = boxes.gather(1, order[..., None].expand(-1, -1, 4))
+        boxes = boxes.gather(1, slot.gather(1, order)[..., None].expand(-1, -1, 4))
         return codes, boxes, top

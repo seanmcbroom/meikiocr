@@ -7,6 +7,9 @@ Export a trained recognizer checkpoint to ONNX in the upstream recognizers' cont
 The file drops into meikiocr (MeikiOCR(vrec_model=...) / rec_model=...) and Hotaru unchanged:
 inputs `images` float32 [N, 3, H, W] and `orig_target_sizes` int64 [1, 2]; outputs `char_codes`
 int64 [N, K], `boxes` float32 [N, K, 4], `scores` float32 [N, K] (K = 24 vertical, 48 horizontal).
+Unlike the upstream models', the length axis (W, or H for a vertical model) is dynamic: any multiple of 32 up
+to 960 (480), so the pipeline needn't pad a short line to the full length. `orig_target_sizes` is then the
+input's own [W, H].
 """
 
 import argparse
@@ -40,14 +43,16 @@ def main():
     top_k = 24 if vertical else 48
     exported = Exported(model, lut, top_k).eval()
 
-    h, w = (480, 32) if vertical else (32, 960)
+    full = 480 if vertical else 960
+    shape = lambda length: (length, 32) if vertical else (32, length)  # noqa: E731  (H, W)
+    h, w = shape(full)
     dummy = (torch.rand(2, 3, h, w), torch.tensor([[w, h]], dtype=torch.int64))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     torch.onnx.export(exported, dummy, str(args.out), input_names=["images", "orig_target_sizes"],
                       output_names=["char_codes", "boxes", "scores"],
                       # orig_target_sizes: Hotaru passes one row per image, meikiocr one row for the batch (as the
                       # upstream models allow); its own symbol, so it needn't equal N
-                      dynamic_axes={"images": {0: "N"}, "orig_target_sizes": {0: "S"}, "char_codes": {0: "N"},
+                      dynamic_axes={"images": {0: "N", (2 if vertical else 3): "L"}, "orig_target_sizes": {0: "S"}, "char_codes": {0: "N"},
                                     "boxes": {0: "N"}, "scores": {0: "N"}},
                       opset_version=args.opset, dynamo=False)
 
@@ -64,7 +69,10 @@ def main():
     sess = ort.InferenceSession(str(args.out), providers=["CPUExecutionProvider"])
     assert sess.get_modelmeta().custom_metadata_map.get("meikiocr.student")
     worst, mismatched = 0.0, 0
-    for n, rows in ((1, 1), (5, 1), (5, 5)):  # sizes as meikiocr passes them (one row) and as Hotaru does (one per image)
+    # every length, with the sizes as meikiocr passes them (one row) and as Hotaru does (one per image)
+    cases = [(n, rows, full) for n, rows in ((1, 1), (5, 1), (5, 5))] + [(3, 1, l) for l in range(32, full, 32)]
+    for n, rows, length in cases:
+        h, w = shape(length)
         x = torch.rand(n, 3, h, w) * (torch.rand(n, 1, 1, 1) > 0.5)
         size = torch.tensor([[w, h]] * rows, dtype=torch.int64)
         with torch.no_grad():
