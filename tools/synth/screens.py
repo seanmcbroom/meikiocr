@@ -64,15 +64,16 @@ def ui_string(rng):
                        f"No.{a:03d}", f"{a}%", "START", "OK", "Lv.%d" % rng.randint(1, 99)])
 
 
-def draw_clutter(rng, img):
-    """Non-text shapes: they should not be detected as text."""
+def draw_clutter(rng, img, dots=True):
+    """Non-text shapes: they should not be detected as text. Without `dots`, no rows of small dots, which look
+    like the ellipses of short_text."""
     d = ImageDraw.Draw(img)
     w, h = img.size
     for _ in range(rng.randint(0, 25)):
         x, y = rng.randint(0, w), rng.randint(0, h)
         s = rng.randint(4, max(5, min(w, h) // 6))
         col = random_color(rng, rng.random() < 0.5)
-        kind = rng.choice(["ellipse", "rect", "line", "poly", "bar", "dots"])
+        kind = rng.choice(["ellipse", "rect", "line", "poly", "bar"] + ["dots"] * dots)
         if kind == "ellipse":
             d.ellipse([x, y, x + s, y + s * rng.uniform(0.5, 1.5)], fill=col if rng.random() < 0.6 else None,
                       outline=col, width=rng.randint(1, 3))
@@ -124,6 +125,23 @@ ROW_ITEMS = ["AUTO", "SKIP", "LOG", "SAVE", "LOAD", "Q.SAVE", "Q.LOAD", "CONFIG"
              "ログ", "設定", "メニュー", "閉じる", "次へ", "前へ"]
 
 
+SHORT_LABELS = ["OK", "NO", "ON", "OFF", "NEW", "MAX", "END", "GO", "PV", "HP", "MP", "LV", "EXP", "[+]", "[-]", "(1)",
+                "[2]", "4/7", "1/2", "x3", "×5", "12", "7", "99", "100%", "0:42", "C", "M", "S", "Q", "P1"]
+
+
+def short_text(rng, t):
+    """A whole line of one to a few characters, made from the corpus line `t` where it's Japanese: a kanji on its
+    own, a word of a button, a short Latin label, or an ellipsis with or without a speaker's name."""
+    r = rng.random()
+    if r < 0.35:
+        return t[: rng.choice([1, 1, 2, 2, 3])]
+    if r < 0.7:
+        return rng.choice(SHORT_LABELS)
+    dots = rng.choice(["…", "……", "……", "………", "・・・", "..."]) + rng.choice(["", "。", "。", "?", "!", "っ"])
+    name = t[: rng.randint(2, 4)]
+    return rng.choice([dots, dots, f"「{dots}」", f"{name}：{dots}", f"{name}{dots}", f"{dots}{name}{dots}"])
+
+
 def _spaced_row(rng, font, size, t, max_w, min_gap=1.5, icons=False):
     """One row of separate items, `min_gap`-4 sizes apart: `t` split at its spaces, or else a speaker's name
     or buttons beside it. With `icons`, each item has a UI icon (size x size, not text) just before it and the
@@ -149,12 +167,13 @@ def _spaced_row(rng, font, size, t, max_w, min_gap=1.5, icons=False):
     return out if len(out) >= 2 else None
 
 
-def _block(rng, corpus, fonts, kind, w, h, tight=False, spaced=False, spaced_gap=1.5, spaced_icons=0.0):
+def _block(rng, corpus, fonts, kind, w, h, tight=False, spaced=False, spaced_gap=1.5, spaced_icons=0.0, short=False):
     """Lays out one block: returns (font, size, vertical, [(text, x, y, spacing)], (bw, bh), panel?,
     [(icon x, icon y)]) or None.
     `tight`: rows or columns almost touching (0-20% of the size apart), as in dense game dialogue.
     `spaced`: a horizontal block's rows hold separate items, each its own line (_spaced_row), with an icon
-    before each item in `spaced_icons` of such blocks."""
+    before each item in `spaced_icons` of such blocks.
+    `short`: its lines hold only a few characters each (short_text)."""
     info = FontInfo.get(rng.choice(fonts))
     size = pick_screen_size(rng)
     vertical = kind == "vertical"
@@ -172,6 +191,8 @@ def _block(rng, corpus, fonts, kind, w, h, tight=False, spaced=False, spaced_gap
         texts = _texts(rng, corpus, info, False, 1, max_len=rng.randint(2, 10))
     else:
         texts = _texts(rng, corpus, info, True, rng.randint(1, 6))
+    if short:
+        texts = [s for s in (short_text(rng, t) for t in texts[: rng.choice([1, 1, 2, 5])]) if info.covers(s)]
     if not texts:
         return None
 
@@ -213,7 +234,7 @@ def _overlaps(box, taken):
 
 
 def make_screen(rng, corpus, fonts, background_images=(), art_ratio=0.0, icon_ratio=0.0, styled_ratio=0.0,
-                tight_ratio=0.0, spaced_ratio=0.0, spaced_gap=1.5, spaced_icons=0.0):
+                tight_ratio=0.0, spaced_ratio=0.0, spaced_gap=1.5, spaced_icons=0.0, hud_ratio=0.0, short_ratio=0.0):
     """One synthetic screen: (PIL RGB image, lines). Line boxes are ink extents (plus stroke).
 
     `art_ratio` of screens get a procedural game-art background (art.py), `icon_ratio` get rows of UI
@@ -222,7 +243,9 @@ def make_screen(rng, corpus, fonts, background_images=(), art_ratio=0.0, icon_ra
     `tight_ratio` of blocks have rows (or columns) almost touching, as dense game dialogue does.
     `spaced_ratio` of blocks set separate items on one row, `spaced_gap`-4 text sizes apart (buttons, a
     name beside its line), each labelled as its own line; `spaced_icons` of those blocks put an unlabelled UI
-    icon just before each item, with the items closer together. At 0 none of them draws a random number, so
+    icon just before each item, with the items closer together. `hud_ratio` of screens get heart gauges, button
+    glyphs, note tracks or waveforms (game_ui.py; never labels). `short_ratio` of horizontal blocks hold lines of
+    only a few characters (short_text), and no screen then has rows of dots as clutter. At 0 none of them draws a random number, so
     existing seeds give the same screens."""
     corpus = as_corpus(corpus)
     W, H = rng.choice(SCREEN_SIZES)
@@ -233,7 +256,11 @@ def make_screen(rng, corpus, fonts, background_images=(), art_ratio=0.0, icon_ra
         img = Image.open(rng.choice(background_images)).convert("RGB").resize((W, H))
     else:
         img = make_background(rng, W, H)
-    draw_clutter(rng, img)
+    draw_clutter(rng, img, dots=not short_ratio)
+    if hud_ratio and rng.random() < hud_ratio:
+        from game_ui import draw_hud
+        info = FontInfo.get(rng.choice(fonts))
+        draw_hud(rng, img, lambda size: info.load(size, rng)[0])
     if icon_ratio and rng.random() < icon_ratio:
         from game_ui import draw_icon_rows
         draw_icon_rows(rng, img)
@@ -244,7 +271,9 @@ def make_screen(rng, corpus, fonts, background_images=(), art_ratio=0.0, icon_ra
         kind = "title" if styled_ratio and bi == 0 and rng.random() < styled_ratio else None
         tight = bool(tight_ratio) and rng.random() < tight_ratio
         spaced = bool(spaced_ratio) and rng.random() < spaced_ratio
-        b = _block(rng, corpus, fonts, kind or pick(rng, BLOCK_KINDS), W, H, tight, spaced, spaced_gap, spaced_icons)
+        kind = kind or pick(rng, BLOCK_KINDS)
+        short = bool(short_ratio) and kind != "vertical" and rng.random() < short_ratio
+        b = _block(rng, corpus, fonts, kind, W, H, tight, spaced and not short, spaced_gap, spaced_icons, short)
         if b is None:
             continue
         font, size, vertical, spots, (bw, bh), panel, icon_spots = b
@@ -323,6 +352,10 @@ def main():
     ap.add_argument("--spaced-gap", type=float, default=1.5, help="those items are at least this many text sizes apart")
     ap.add_argument("--spaced-icons", type=float, default=0.0,
                     help="share of spaced blocks with a UI icon before each item (items closer together)")
+    ap.add_argument("--hud-ratio", type=float, default=0.0,
+                    help="share of screens with heart gauges, button glyphs, note tracks or waveforms (not text)")
+    ap.add_argument("--short-ratio", type=float, default=0.0,
+                    help="share of horizontal blocks whose lines are a few characters: 国, OK, [+], ……。")
     ap.add_argument("--styled-ratio", type=float, default=0.0,
                     help="chance of a stylized title per screen; blocks get game lettering at 0.4x this")
     ap.add_argument("--draw", action="store_true", help="also write <stem>.boxes.jpg with line boxes drawn")
@@ -338,7 +371,7 @@ def main():
         img, lines = make_screen(rng, corpus, fonts, bgs, art_ratio=args.art_ratio, icon_ratio=args.icon_ratio,
                                  styled_ratio=args.styled_ratio, tight_ratio=args.tight_ratio,
                                  spaced_ratio=args.spaced_ratio, spaced_gap=args.spaced_gap,
-                                 spaced_icons=args.spaced_icons)
+                                 spaced_icons=args.spaced_icons, hud_ratio=args.hud_ratio, short_ratio=args.short_ratio)
         stem = f"{i:06d}"
         img.save(out / f"{stem}.png")
         gt = {"image": f"{stem}.png", "width": img.width, "height": img.height, "lines": lines}

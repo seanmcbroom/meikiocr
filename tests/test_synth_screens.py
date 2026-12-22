@@ -1,7 +1,9 @@
 # ./tests/test_synth_screens.py
 import random
 
-from screens import _spaced_row
+from game_ui import draw_hud
+from PIL import Image, ImageFont
+from screens import _spaced_row, short_text
 
 
 class _Font:
@@ -36,3 +38,19 @@ def test_rows_that_dont_fit_are_cut_or_dropped():
     assert _spaced_row(random.Random(0), _Font(), 10, "ああああ いいいい", 50) is None
     row = _spaced_row(random.Random(0), _Font(), 10, "あ い う え お か", 120, min_gap=1.5)
     assert all(dx + 10 <= 120 for _, dx, _ in row)
+
+
+def test_short_text_is_a_few_characters_and_often_an_ellipsis():
+    out = [short_text(random.Random(seed), "今日はいい天気ですね") for seed in range(300)]
+    assert all(1 <= len(t) <= 12 for t in out)
+    assert sum("…" in t or "・・・" in t or "..." in t for t in out) > 60
+    assert "今" in out
+
+
+def test_hud_draws_something_on_every_size_of_screen():
+    for seed in range(40):
+        size = random.Random(seed).choice([(640, 360), (800, 600), (1920, 1080)])
+        img = Image.new("RGB", size, (40, 60, 80))
+        for k in range(4):  # an element too wide for the screen is left out
+            draw_hud(random.Random(seed * 10 + k), img, lambda s: ImageFont.load_default(size=s))
+        assert len(img.getcolors(maxcolors=1 << 24)) > 1

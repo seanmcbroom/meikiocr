@@ -4,6 +4,8 @@
     draw_icon_rows   rows and grids of UI icons (toolbars, sidebars, inventories): not text, and the
                      first trained detectors boxed them as if they were. Play/pause, gears, hearts,
                      stars, arrows, bells, magnifiers, faces..., on rounded buttons or bare.
+    draw_hud         what games lay over the picture: heart gauges, button glyphs (A, ZR), a row of round
+                     notes, a waveform. Not text either.
     fancy_style /    game-style lettering for titles, signs and buttons: gradient fills, thick
     draw_fancy_text  double outlines, drop shadows and bouncing letters. The plain synthetic text
                      never looked like a game logo, and the detectors missed those.
@@ -27,11 +29,11 @@ def _star(cx, cy, r, points=5, inner=0.45):
     return out
 
 
-def _icon(d, rng, x, y, s, col, back):
-    """One icon in the s x s cell at (x, y)."""
+def _icon(d, rng, x, y, s, col, back, kind=None):
+    """One icon (`kind`, or any) in the s x s cell at (x, y)."""
     cx, cy, r = x + s / 2, y + s / 2, s * 0.38
     w = max(1, int(s / 10))
-    kind = rng.choice(["circle", "ring", "play", "ff", "pause", "stop", "heart", "star", "gear", "arrow", "plus",
+    kind = kind or rng.choice(["circle", "ring", "play", "ff", "pause", "stop", "heart", "star", "gear", "arrow", "plus",
                        "cross", "search", "menu", "bell", "home", "check", "dots", "face", "folder", "speaker", "diamond"])
     if kind == "circle":
         d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=col)
@@ -130,6 +132,79 @@ def draw_icon_rows(rng, img):
                                         outline=col if rng.random() < 0.4 else None)
                 _icon(d, rng, x, y, s, col if mono else random_color(rng, dark=luminance(back) > 128),
                       back if buttons else img.getpixel((min(W - 1, x), min(H - 1, y))))
+
+
+BUTTON_GLYPHS = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "L1", "R1", "L2", "R2", "LB", "RB", "LT", "RT", "+", "-"]
+
+
+def _corner(rng, W, H, w, h):
+    """A place for a w x h element: mostly near an edge of the screen, where games keep their HUD."""
+    x, y = rng.randint(0, max(0, W - w)), rng.randint(0, max(0, H - h))
+    if rng.random() < 0.7:
+        m = int(0.12 * H)
+        y = min(H - h, rng.randint(2, m + 2)) if rng.random() < 0.5 else max(0, H - h - rng.randint(2, m + 2))
+    return x, y
+
+
+def draw_hud(rng, img, font_at):
+    """1-3 HUD elements anywhere on `img` (never labels). `font_at(size)` gives a font for the button glyphs."""
+    d = ImageDraw.Draw(img)
+    W, H = img.size
+    for _ in range(rng.randint(1, 3)):
+        kind = rng.choice(["gauge", "gauge", "glyphs", "glyphs", "notes", "wave"])
+        s = rng.randint(12, 44)
+        col = random_color(rng, dark=False)
+        if kind == "gauge":  # hearts, stars or gems: full, half used up, or only an outline
+            n, rows = rng.randint(3, 15), rng.choice([1, 1, 2])
+            step = max(2, int(s * rng.uniform(0.8, 1.15)))
+            if n * step >= W:
+                continue
+            shape = rng.choice(["heart", "heart", "star", "diamond", "circle"])
+            col = rng.choice([(rng.randint(190, 255), rng.randint(0, 70), rng.randint(0, 80)), col])
+            empty = random_color(rng, dark=True)
+            full = rng.randint(0, n * rows)
+            x0, y0 = _corner(rng, W, H, n * step, rows * step)
+            border = rng.random() < 0.6
+            for k in range(n * rows):
+                x, y = x0 + (k % n) * step, y0 + (k // n) * step
+                if border:
+                    e = max(1, s // 10)
+                    _icon(d, rng, x - e, y - e, s + 2 * e, (255, 255, 255) if rng.random() < 0.02 else (20, 20, 20), empty, shape)
+                _icon(d, rng, x, y, s, col if k < full else empty, empty, shape)
+        elif kind == "glyphs":  # a controller button: its letter is part of the picture
+            for _ in range(rng.randint(1, 4)):
+                t = rng.choice(BUTTON_GLYPHS)
+                w = s if len(t) == 1 else int(s * rng.uniform(1.2, 1.7))
+                x, y = _corner(rng, W, H, w, s)
+                back = random_color(rng, rng.random() < 0.6)
+                ink = random_color(rng, dark=luminance(back) > 128)
+                outline = ink if rng.random() < 0.6 else None
+                d.rounded_rectangle([x, y, x + w, y + s], radius=s // 2 if rng.random() < 0.7 else s // 4, fill=back,
+                                    outline=outline, width=max(1, s // 14))
+                d.text((x + w / 2, y + s / 2), t, font=font_at(max(7, int(s * 0.62))), fill=ink, anchor="mm")
+        elif kind == "notes":  # a rhythm game's track
+            s = rng.randint(20, 70)
+            y = rng.randint(0, max(0, H - s))
+            if rng.random() < 0.6:
+                d.rectangle([0, y - s // 4, W, y + s + s // 4], fill=random_color(rng, True))
+            x = rng.randint(0, s * 3)
+            while x < W - s:
+                fill = rng.choice([(240, 80, 50), (90, 190, 200), (245, 180, 30), col])
+                d.ellipse([x, y, x + s, y + s], fill=fill, outline=(250, 250, 240), width=max(1, s // 9))
+                if rng.random() < 0.5:
+                    _icon(d, rng, x + s * 0.15, y + s * 0.15, s * 0.7, fill, (30, 20, 20), "face")
+                x += int(s * rng.choice([1.05, 1.5, 2.0, 3.0]))
+        else:  # a waveform or an equalizer: uneven strokes, about a line of text high
+            n, w = rng.randint(12, 90), rng.randint(1, 4)
+            pitch = w + rng.randint(1, 4)
+            if n * pitch >= W:
+                continue
+            x0, y0 = _corner(rng, W, H, n * pitch, s)
+            centred = rng.random() < 0.6
+            for k in range(n):
+                h = max(1, s * rng.random() ** 1.5)
+                top = y0 + (s - h) / 2 if centred else y0 + s - h
+                d.rectangle([x0 + k * pitch, top, x0 + k * pitch + w - 1, top + h], fill=col)
 
 
 # --- stylized text -------------------------------------------------------------------------------

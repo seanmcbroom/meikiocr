@@ -171,6 +171,10 @@ def main():
                     help="share of those rows with a UI icon (not text) before each item, items 0.3-1.5 sizes apart")
     ap.add_argument("--styled-ratio", type=float, default=0.0,
                     help="game lettering on synthetic screens: chance of a stylized title (blocks: 0.4x)")
+    ap.add_argument("--hud-ratio", type=float, default=0.0,
+                    help="share of synthetic screens with heart gauges, button glyphs, note tracks or waveforms (not text)")
+    ap.add_argument("--short-ratio", type=float, default=0.0,
+                    help="share of horizontal blocks whose lines are a few characters: a kanji, OK, [+], an ellipsis")
     ap.add_argument("--extra-val", action="append", default=[],
                     help="another val set (repeatable; e.g. bench/data/det-val-art), logged with its name as prefix; "
                          "best.pt is then chosen by the mean F1 over all sets")
@@ -245,7 +249,7 @@ def main():
                             styled_ratio=args.styled_ratio, tight_ratio=args.tight_ratio,
                             spaced_ratio=args.spaced_ratio, spaced_gap=args.spaced_gap,
                             spaced_icons=args.spaced_icons, negative_weight=args.negative_weight,
-                            negative_crops=args.negative_crops)
+                            negative_crops=args.negative_crops, hud_ratio=args.hud_ratio, short_ratio=args.short_ratio)
     loader = torch.utils.data.DataLoader(ScreenDataset(sampler), batch_size=args.batch, num_workers=args.workers,
                                          pin_memory=True, persistent_workers=args.workers > 0,
                                          prefetch_factor=4 if args.workers else None)
