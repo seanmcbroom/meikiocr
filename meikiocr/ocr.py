@@ -66,6 +66,9 @@ SEG_SPLIT_FRAC = 0.65     # a region is split at an interior row (column) whose 
                           # of the fullest row on both sides of it: rows of dense dialogue touch in the map and join
 SEG_MERGE_OVERLAP = 0.6   # pieces of one line are joined back (_merge_row_fragments) when they share this much height
 SEG_MERGE_GAP = 0.5       # ...and lie at most this many line heights apart
+DET_SEG_LARGE_SIDE = 640  # ...and once more at this long side, for big lettering (titles, a boss's name): see _add_large_lines
+SEG_LARGE_MIN_PX = 18     # lines from that second look count when at least this thick in its copy
+SEG_LARGE_COVERED = 0.15  # ...and at most this share of them is in the first look's boxes
 DET_SEG_MAX_SIDE = 1600   # a segmentation detector reads the screen scaled to at most this long side
 DET_SEG_MIN_SIDE = 960    # ...and a smaller screen enlarged to this long side (tiny windows' 8 px text; real-screenshot
                           # desktop line CER 0.356 -> 0.288 against not enlarging, see docs/benchmark.md)
@@ -343,6 +346,23 @@ def _boxes_from_text_map(prob, scale_x, scale_y, image_w, image_h, conf_threshol
             if bx2 > bx1 and by2 > by1:
                 boxes.append({'bbox': [bx1, by1, bx2, by2], 'conf': conf})
     return boxes
+
+
+def _add_large_lines(text_boxes, large, covered=SEG_LARGE_COVERED):
+    """The detector's boxes plus the lines only its second look at a smaller copy found (`large`): big lettering,
+    whose strokes it sees as separate shapes at full size. A `large` box is added when at most `covered` of its area
+    lies in boxes already there, and replaces the scraps mostly inside it."""
+    def shared(a, b):
+        return max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+
+    def area(b):
+        return max(1, (b[2] - b[0]) * (b[3] - b[1]))
+
+    new = [l for l in large
+           if sum(shared(l['bbox'], t['bbox']) for t in text_boxes) <= covered * area(l['bbox'])]
+    kept = [t for t in text_boxes
+            if not any(shared(t['bbox'], l['bbox']) > DET_CONTAINMENT_THRESHOLD * area(t['bbox']) for l in new)]
+    return kept + new
 
 
 def _seg_input_size(width, height, max_side, multiple=32, min_side=DET_SEG_MIN_SIDE):
@@ -979,11 +999,22 @@ class MeikiOCR:
     def _run_seg_detection(self, image, conf_threshold):
         h, w = image.shape[:2]
         iw, ih = _seg_input_size(w, h, DET_SEG_MAX_SIDE)
+        boxes = _suppress_contained_boxes(self._seg_boxes(image, iw, ih, conf_threshold))
+        # a second look at a smaller copy, for the big lettering the first one can't see whole
+        lw, lh = _seg_input_size(w, h, DET_SEG_LARGE_SIDE, min_side=0)
+        if max(lw, lh) < max(iw, ih):
+            large = [b for b in self._seg_boxes(image, lw, lh, conf_threshold)
+                     if min(b['bbox'][2] - b['bbox'][0], b['bbox'][3] - b['bbox'][1]) * lw / w >= SEG_LARGE_MIN_PX]
+            boxes = _add_large_lines(boxes, large)
+        return _reading_order(boxes)
+
+    def _seg_boxes(self, image, iw, ih, conf_threshold):
+        h, w = image.shape[:2]
         resized = cv2.resize(image, (iw, ih), interpolation=cv2.INTER_AREA if iw < w else cv2.INTER_LINEAR)
         tensor = (resized.astype(np.float32) / 255.0).transpose(2, 0, 1)[None]
         prob = self.det_session.run(None, {self.det_session.get_inputs()[0].name: tensor})[0][0, 0]
         boxes = _boxes_from_text_map(prob, w / prob.shape[1], h / prob.shape[0], w, h, conf_threshold)
-        return _reading_order(_suppress_contained_boxes(_merge_row_fragments(boxes)))
+        return _merge_row_fragments(boxes)
 
     def _run_detection_inference(self, tensor: np.ndarray, scale):
         inputs = {

@@ -589,3 +589,15 @@ class TestInputLengths:
         assert (t[0, :, :2, :3] == 1).all() and t[0].sum() == 3 * 2 * 3
         assert np.array_equal(t[1, :, :, :2], (crops[1].astype(np.float32) / 255.0).transpose(2, 0, 1))
         assert (t[1, :, :, 2:] == 0).all()
+
+
+def test_large_lines_are_added_only_where_nothing_was_found():
+    from meikiocr.ocr import _add_large_lines
+    line = {'bbox': [0, 0, 200, 30], 'conf': 0.9}
+    scrap = {'bbox': [410, 110, 440, 140], 'conf': 0.8}  # one stroke of the title
+    title = {'bbox': [400, 100, 900, 300], 'conf': 0.8}
+    again = {'bbox': [0, 0, 210, 34], 'conf': 0.8}  # the first line, seen again
+    out = _add_large_lines([line, scrap], [title, again])
+    assert out == [line, title]
+    assert _add_large_lines([line, scrap], []) == [line, scrap]
+    assert _add_large_lines([], [title]) == [title]
