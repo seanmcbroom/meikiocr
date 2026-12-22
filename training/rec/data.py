@@ -170,8 +170,8 @@ class LineSampler:
         self.corpus = corpus if corpus is not None else G.Corpus.default()
         self.fonts = fonts if fonts is not None else G.find_fonts()
         self.rng = random.Random(seed)
-        self.max_chars = max_chars or (24 if vertical else 48)
         self.length = INPUT_VREC_HEIGHT if vertical else INPUT_REC_WIDTH
+        self.max_chars = max_chars or self.length // 8  # what the exported model can report
         self.random_ratio = random_ratio
         self.latin_ratio = 0.0 if vertical else latin_ratio
         self.cite_ratio = 0.0 if vertical else cite_ratio
@@ -207,7 +207,7 @@ class LineSampler:
             from latin import latin_text
             for _ in range(10):
                 ja = self.corpus.sample(rng, lambda line: self._ok(line, info)) if rng.random() < 0.5 else None
-                t = latin_text(rng, ja[: rng.randint(1, 20)] if ja else None)[:n_max].strip()
+                t = latin_text(rng, ja[: rng.randint(1, 20)] if ja else None)[:2 * n_max].strip()  # half as wide as kana
                 if self._ok(t, info):
                     return t
         if self.random_pool and rng.random() < self.random_ratio:
@@ -232,10 +232,14 @@ class LineSampler:
         return t
 
     def _latin_ui_text(self, info, n_max):
-        """A line of Latin-only text the font covers."""
+        """A line of Latin-only text the font covers, half the time a full one (a paragraph's, a log's)."""
         from latin import latin_text
+        full = self.rng.randint(40, 120) if self.rng.random() < 0.5 else 0
         for _ in range(10):
-            t = latin_text(self.rng)[:n_max].strip()
+            t = latin_text(self.rng)
+            while len(t) < full:
+                t += " " + latin_text(self.rng)
+            t = t[:full or 2 * n_max].strip()
             if self._ok(t, info):
                 return t
         return None

@@ -116,7 +116,7 @@ They're scored with the current recognizers in meikiocr (CPU, `--iou 0.3`); the 
 
 ## Recognizer students
 
-`training/rec/` trains drop-in replacements for the upstream recognizers. A student keeps their ONNX contract exactly: inputs `images` and `orig_target_sizes`; outputs `char_codes`, `boxes` and `scores`, the top 24 (vertical) or 48 (horizontal) by score. It also uses the teacher's 4372-code-point vocabulary (`char_code_lut`, read from the upstream model by `vocab.py`). Load one with `MeikiOCR(vrec_model=...)` / `rec_model=...` or `bench/evaluate.py --vrec-model`; Firefly takes it as `recognize-vertical.onnx` / `recognize.onnx`.
+`training/rec/` trains drop-in replacements for the upstream recognizers. A student keeps their ONNX contract exactly: inputs `images` and `orig_target_sizes`; outputs `char_codes`, `boxes` and `scores`, sorted by score. Only the number of characters differs: a student reports every one it finds (up to an eighth of the input's length, 120 at 960 px), where the upstream models stop at 24 (vertical) or 48 (horizontal). It also uses the teacher's 4372-code-point vocabulary (`char_code_lut`, read from the upstream model by `vocab.py`). Load one with `MeikiOCR(vrec_model=...)` / `rec_model=...` or `bench/evaluate.py --vrec-model`; Firefly takes it as `recognize-vertical.onnx` / `recognize.onnx`.
 
 - **Model** (`model.py`, 1.84 M parameters; the teacher recognizers have 3.2-4.6 M):
   - a small MobileNetV2-style CNN collapses the 32 px thickness;
@@ -132,7 +132,7 @@ They're scored with the current recognizers in meikiocr (CPU, `--iou 0.3`); the 
   - A character more than 60% inside a piece is a target. One 25-60% inside is masked out of the loss.
   - Corpus lines that appear in any `bench/data/*` set are never used.
   - With `--latin-ratio`, that share of horizontal lines is Latin-script text from `tools/synth/latin.py`: English sentences, URLs, file paths, commands and code, numbers, dates and prices, random letters, and product names inside Japanese ("VSCodeで..."). The vocabulary has no class for `+ - < = >`, so they're never drawn.
-  - With `--latin-font-ratio`, that share of horizontal rendered blocks is Latin-only text in the fonts desktop pages use for it (Segoe UI, Arial, Consolas..., `LATIN_FONTS`), mostly at 9-18 px. `--latin-ratio` alone draws Latin with the Japanese fonts' own letters, which look different.
+  - With `--latin-font-ratio`, that share of horizontal rendered blocks is Latin-only text in the fonts desktop pages use for it (Segoe UI, Arial, Consolas..., `LATIN_FONTS`), mostly at 9-18 px, half of them full lines of 40-120 characters. `--latin-ratio` alone draws Latin with the Japanese fonts' own letters, which look different.
   - With `--voicing-ratio`, that share of rendered blocks has its voicing marks shuffled (か/が, ホ/ボ/ポ), mostly at 9-16 px, so the mark has to be seen and can't be guessed from the word.
   - With `--mixed-lengths`, each batch has one of the pipeline's input lengths (`HREC_LENGTHS` / `VREC_LENGTHS`) instead of the full one: the shortest that holds each line, or a random longer one a quarter of the time. Validation then reads the same way. `--freeze-bn` keeps the starting checkpoint's batch-norm statistics.
 - **Validation**:

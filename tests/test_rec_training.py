@@ -266,3 +266,16 @@ def test_latin_font_and_voicing_blocks_are_off_by_default_and_labelled_as_drawn(
         t = latin.sample()[1]
         assert t["text"].isascii() or "¥" in t["text"]
         assert [chars[c[0]] for c in t["chars"]] == list(t["text"])
+
+
+def test_dense_latin_lines_are_kept_whole(monkeypatch):
+    gen = pytest.importorskip("generate")
+    latin_mod = pytest.importorskip("latin")
+    if not gen.find_fonts() or not latin_mod.find_latin_fonts():
+        pytest.skip("no fonts")
+    line = "illicit little fillets still filled in, i.e. till it is all in"  # 62 characters, narrow ones
+    monkeypatch.setattr(latin_mod, "latin_text", lambda rng, japanese=None: line)
+    vocab = {ord(c): i for i, c in enumerate(sorted({chr(c) for c in range(33, 127)}))}
+    sampler = data.LineSampler(False, vocab, corpus=gen.Corpus([(["あ"], 1.0)]), fonts=gen.find_fonts()[:1], exclude=set(),
+                               seed=2, random_ratio=0.0, latin_font_ratio=1.0)
+    assert max(len(sampler.sample()[1]["chars"]) for _ in range(20)) > 48
