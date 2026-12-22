@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Old and new readings</title>
+<style>
+:root{--bg:#f3f4f5;--panel:#fff;--ink:#1b1f23;--dim:#5f6973;--line:#d5d9dd;--a:#a34a00;--a-bg:#ffe0c2;--b:#0062a8;--b-bg:#cbe6fb;--good:#1c7040;--bad:#b3261e;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#15181b;--panel:#1e2226;--ink:#e6e9ec;--dim:#99a3ad;--line:#343a40;--a:#ffa45c;--a-bg:#5a3210;--b:#6cbcf7;--b-bg:#143f60;--good:#69c98f;--bad:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;display:grid;grid-template:auto 1fr/300px 1fr;background:var(--bg);color:var(--ink);font:14px/1.45 "Segoe UI",system-ui,sans-serif}
+header{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px 28px;align-items:center;padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+select,button,input{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:5px;padding:4px 8px}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--b);outline-offset:1px}
+label{color:var(--dim)}
+.va{color:var(--a);font-weight:600}.vb{color:var(--b);font-weight:600}
+#totals{display:flex;flex-wrap:wrap;gap:4px 24px;color:var(--dim);font-variant-numeric:tabular-nums}
+#totals b{font-weight:600}
+aside{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line)}
+#filters{display:grid;gap:6px;padding:10px 12px;border-bottom:1px solid var(--line)}
+#filters>*{width:100%}
+#count{color:var(--dim);font-size:13px}
+#list{overflow:auto;flex:1;margin:0;padding:6px;list-style:none}
+#list button{display:grid;grid-template-columns:104px 1fr;gap:10px;width:100%;text-align:left;background:none;border-color:transparent;padding:5px;align-items:center}
+#list button:hover{background:var(--panel)}
+#list button[aria-current=true]{background:var(--panel);border-color:var(--b)}
+#list img{width:104px;height:60px;object-fit:cover;background:var(--line);border-radius:3px}
+#list .n{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;width:150px}
+#list small{color:var(--dim);display:block;font-variant-numeric:tabular-nums}
+.good{color:var(--good)!important}.bad{color:var(--bad)!important}
+main{overflow:auto;padding:14px 16px 40px;min-width:0}
+#bar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-bottom:10px}
+#bar h1{font-size:15px;margin:0;font-weight:600;flex:1 1 200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#panes{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+figure{margin:0;min-width:0}
+figcaption{margin-bottom:5px;font-variant-numeric:tabular-nums}
+figcaption span{color:var(--dim)}
+.view{position:relative;overflow:hidden;background:#000;border-radius:4px;cursor:grab;touch-action:none;max-width:100%}
+.view.drag{cursor:grabbing}
+.inner{position:absolute;inset:0;transform-origin:0 0}
+.inner img{width:100%;height:100%;display:block;user-select:none}
+.inner svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+rect{fill:none;stroke-width:1.5;vector-effect:non-scaling-stroke;stroke:#9aa4ae}
+.pa rect.diff{stroke:#ff8a24;stroke-width:2.5}.pb rect.diff{stroke:#29a3ff;stroke-width:2.5}
+rect.on{stroke-width:4;stroke:#ff3df0!important}
+.nobox rect:not(.on){display:none}
+table{border-collapse:collapse;width:100%;margin-top:16px;table-layout:fixed}
+th{text-align:left;font-weight:600;padding:5px 8px;border-bottom:1px solid var(--line)}
+td{padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:top;font:15px/1.6 "Yu Gothic UI","Meiryo","Segoe UI",sans-serif;overflow-wrap:anywhere}
+tbody tr{cursor:pointer}tbody tr:hover,tbody tr:focus{background:var(--panel)}
+tr.same td{color:var(--dim)}
+td mark{color:inherit;border-radius:2px}
+.ca mark{background:var(--a-bg)}.cb mark{background:var(--b-bg)}
+td i{color:var(--dim);font-size:13px}
+.ok{color:var(--good);font-size:13px;margin-left:6px}
+#empty{color:var(--dim);padding:40px 0}
+@media (max-width:900px){body{height:auto;grid-template:auto auto auto/1fr}aside{border-right:0}#list{max-height:240px}#panes{grid-template-columns:1fr}}
+</style>
+<header>
+  <div><label for="va">Left </label><select id="va"></select></div>
+  <div><label for="vb">Right </label><select id="vb"></select></div>
+  <div id="totals"></div>
+</header>
+<aside>
+  <div id="filters">
+    <select id="group" aria-label="Which images"></select>
+    <select id="show" aria-label="Which results">
+      <option value="diff">Only images that read differently</option>
+      <option value="all">All images</option>
+      <option value="better">Right one is better (labelled only)</option>
+      <option value="worse">Right one is worse (labelled only)</option>
+    </select>
+    <select id="sort" aria-label="Order">
+      <option value="diff">Biggest difference first</option>
+      <option value="name">By name</option>
+      <option value="slow">Slowest first (right one)</option>
+    </select>
+    <input id="find" type="search" placeholder="Find text or a file name" aria-label="Find text or a file name">
+    <div id="count"></div>
+  </div>
+  <ul id="list"></ul>
+</aside>
+<main id="main"></main>
+<script src="data.js"></script>
+<script>
+const {versions,images}=window.DATA,$=id=>document.getElementById(id);
+const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
+const JP=/[ぁ-ゖァ-ヺー々一-鿿㐀-䶿]/g,jp=t=>(t.normalize('NFKC').match(JP)||[]).join(''),norm=t=>t.normalize('NFKC').replace(/\s/g,'');
+let A,B,shown=[],cur=null,boxes=true;
+function dist(a,b){if(a===b)return 0;let p=Array.from({length:b.length+1},(_,i)=>i);for(let i=1;i<=a.length;i++){const q=[i];for(let j=1;j<=b.length;j++)q[j]=Math.min(p[j]+1,q[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1));p=q}return p[b.length]}
+const area=b=>Math.max(1,(b[2]-b[0])*(b[3]-b[1]));
+const shared=(a,b)=>Math.max(0,Math.min(a[2],b[2])-Math.max(a[0],b[0]))*Math.max(0,Math.min(a[3],b[3])-Math.max(a[1],b[1]));
+// each line's partner in the other list: best overlap first, one to one
+function pair(x,y){const c=[];x.forEach((l,i)=>y.forEach((m,j)=>{const s=shared(l.b,m.b);if(s){const o=s/(area(l.b)+area(m.b)-s);if(o>.25)c.push([o,i,j])}}));c.sort((p,q)=>q[0]-p[0]);const m=new Map,u=new Set;for(const[,i,j]of c)if(!m.has(i)&&!u.has(j)){m.set(i,j);u.add(j)}return m}
+function rowsOf(im){const a=im.read[A].lines,b=im.read[B].lines,m=pair(a,b),back=new Map([...m].map(([i,j])=>[j,i])),rows=[];
+  // in the right one's order; a line only the left one has goes after the one before it
+  const left=a.map((_,i)=>i).filter(i=>!m.has(i));b.forEach((l,j)=>rows.push({a:a[back.get(j)],b:l}));
+  for(const i of left){let k=i-1;while(k>=0&&!m.has(k)&&!rows.some(r=>r.a===a[k]))k--;const at=k<0?0:rows.findIndex(r=>r.a===a[k])+1;rows.splice(at,0,{a:a[i]})}
+  if(im.gt)for(const r of rows){const at=(r.b||r.a).b;let best=0;for(const g of im.gt){const s=shared(at,g.b)/Math.min(area(at),area(g.b));if(s>best&&s>.5){best=s;r.g=g}}}
+  if(im.gt)for(const g of im.gt)if(!rows.some(r=>r.g===g))rows.push({g});
+  for(const r of rows)r.same=!!(r.a&&r.b)&&norm(r.a.t)===norm(r.b.t);
+  return rows}
+function recompute(){A=$('va').value;B=$('vb').value;for(const im of images){const a=im.read[A].lines,b=im.read[B].lines,m=pair(a,b),used=new Set(m.values());let d=0;a.forEach((l,i)=>{const x=jp(l.t);d+=m.has(i)?dist(x,jp(b[m.get(i)].t)):x.length});b.forEach((l,j)=>{if(!used.has(j))d+=jp(l.t).length});im.d=d}filter()}
+const median=v=>{v=[...v].sort((x,y)=>x-y);return v.length?v[v.length>>1]:0};
+function filter(){const g=$('group').value,s=$('show').value,o=$('sort').value,q=norm($('find').value).toLowerCase();
+  const set=images.filter(i=>!g||i.group===g);
+  shown=set.filter(i=>(s==='all'||(s==='diff'?i.d>0:i.gt&&(s==='better'?i.read[B].err<i.read[A].err:i.read[B].err>i.read[A].err)))&&(!q||norm(i.name).toLowerCase().includes(q)||[A,B].some(v=>i.read[v].lines.some(l=>norm(l.t).toLowerCase().includes(q)))));
+  shown.sort(o==='name'?(x,y)=>x.name.localeCompare(y.name):o==='slow'?(x,y)=>y.read[B].ms-x.read[B].ms:s==='better'||s==='worse'?(x,y)=>Math.abs(y.read[B].err-y.read[A].err)-Math.abs(x.read[B].err-x.read[A].err):(x,y)=>y.d-x.d);
+  totals(set);$('count').textContent=`${shown.length} of ${set.length} images`;
+  $('list').replaceChildren(...shown.map(im=>{const e=im.gt?im.read[B].err-im.read[A].err:0;
+    const b=el('button',{onclick:()=>open(im)},el('img',{src:`thumbs/${im.id}.jpg`,loading:'lazy',alt:''}),el('span',{},el('span',{className:'n',textContent:im.name,title:im.name}),
+      el('small',im.gt?{textContent:`${im.read[A].err} → ${im.read[B].err} wrong`,className:e<0?'good':e>0?'bad':''}:{textContent:im.d?`${im.d} characters differ`:'reads the same'}),el('small',{textContent:`${im.read[A].ms.toFixed(0)} → ${im.read[B].ms.toFixed(0)} ms`})));
+    im.button=b;return el('li',{},b)}));
+  open(shown.includes(cur)?cur:shown[0])}
+function totals(set){const lab=set.filter(i=>i.gt),n=lab.reduce((s,i)=>s+i.chars,0),out=[];
+  const two=(what,f)=>el('span',{},what+' ',el('b',{className:'va',textContent:f(A)}),' → ',el('b',{className:'vb',textContent:f(B)}));
+  out.push(two('Typical read',v=>median(set.map(i=>i.read[v].ms)).toFixed(0)+' ms'));
+  if(n)out.push(two(`Japanese characters wrong (${lab.length} labelled images)`,v=>(100*lab.reduce((s,i)=>s+i.read[v].err,0)/n).toFixed(1)+'%'),el('span',{textContent:`better on ${lab.filter(i=>i.read[B].err<i.read[A].err).length}, worse on ${lab.filter(i=>i.read[B].err>i.read[A].err).length}`}));
+  $('totals').replaceChildren(...out)}
+// t with the characters that aren't in the longest common subsequence with u marked
+function marked(t,u){const a=[...t],b=[...u],w=b.length+1,L=new Uint16Array((a.length+1)*w);for(let i=a.length-1;i>=0;i--)for(let j=b.length-1;j>=0;j--)L[i*w+j]=norm(a[i])===norm(b[j])?L[(i+1)*w+j+1]+1:Math.max(L[(i+1)*w+j],L[i*w+j+1]);
+  const f=document.createDocumentFragment();let i=0,j=0;while(i<a.length){if(j<b.length&&norm(a[i])===norm(b[j])){f.append(a[i]);i++;j++}else if(j<b.length&&L[i*w+j+1]>=L[(i+1)*w+j])j++;else{const m=el('mark',{textContent:a[i++]});if(f.lastChild&&f.lastChild.nodeName==='MARK')f.lastChild.textContent+=m.textContent;else f.append(m)}}return f}
+let view={s:1,x:0,y:0},inners=[];
+const place=()=>inners.forEach(n=>n.style.transform=`translate(${view.x*100}%,${view.y*100}%) scale(${view.s})`);
+const clamp=()=>{view.x=Math.min(0,Math.max(1-view.s,view.x));view.y=Math.min(0,Math.max(1-view.s,view.y));place()};
+function pane(im,side,ver,rows){const NS='http://www.w3.org/2000/svg',svg=document.createElementNS(NS,'svg');svg.setAttribute('viewBox',`0 0 ${im.w} ${im.h}`);svg.setAttribute('preserveAspectRatio','none');
+  for(const r of rows){const l=r[side];if(!l)continue;const q=document.createElementNS(NS,'rect'),[x1,y1,x2,y2]=l.b;for(const[k,v]of Object.entries({x:x1-2,y:y1-2,width:x2-x1+4,height:y2-y1+4}))q.setAttribute(k,v);if(!r.same)q.classList.add('diff');(r.rects??=[]).push(q);svg.append(q)}
+  const inner=el('div',{className:'inner'},el('img',{src:im.src.split('/').map(p=>p==='..'?p:encodeURIComponent(p)).join('/'),alt:'',draggable:false}),svg),v=el('div',{className:'view'},inner);inners.push(inner);
+  v.style.aspectRatio=`${im.w}/${im.h}`;v.style.width=`min(100%, calc(58vh * ${im.w/im.h}))`;
+  v.addEventListener('wheel',e=>{e.preventDefault();const r=v.getBoundingClientRect(),px=(e.clientX-r.left)/r.width,py=(e.clientY-r.top)/r.height,s=Math.min(16,Math.max(1,view.s*Math.exp(-e.deltaY*.0015))),k=s/view.s;view={s,x:px-(px-view.x)*k,y:py-(py-view.y)*k};clamp()},{passive:false});
+  v.onpointerdown=e=>{v.setPointerCapture(e.pointerId);v.classList.add('drag')};v.onpointerup=v.onpointercancel=()=>v.classList.remove('drag');
+  v.onpointermove=e=>{if(v.classList.contains('drag')){const r=v.getBoundingClientRect();view.x+=e.movementX/r.width;view.y+=e.movementY/r.height;clamp()}};v.ondblclick=()=>{view={s:1,x:0,y:0};place()};
+  const d=im.read[ver];return el('figure',{className:'p'+side},el('figcaption',{},el('b',{className:'v'+side,textContent:ver}),el('span',{textContent:`  ${d.ms.toFixed(0)} ms, ${d.lines.length} lines`+(im.gt?`, ${d.err} of ${im.chars} Japanese characters wrong`:'')})),v)}
+function focusLine(im,b){const w=b[2]-b[0],h=b[3]-b[1],s=Math.min(16,Math.max(1,.8*Math.min(im.w/w,im.h/h)));const c=Math.min(s,6);view={s:c,x:.5-c*(b[0]+w/2)/im.w,y:.5-c*(b[1]+h/2)/im.h};clamp()}
+function open(im){cur?.button?.removeAttribute('aria-current');cur=im;inners=[];view={s:1,x:0,y:0};const M=$('main');
+  if(!im){M.replaceChildren(el('p',{id:'empty',textContent:'No image matches these filters. Choose "All images", or clear the search.'}));return}
+  im.button.setAttribute('aria-current','true');im.button.scrollIntoView({block:'nearest'});history.replaceState(null,'','#'+im.id);
+  const rows=rowsOf(im),k=shown.indexOf(im),panes=el('div',{id:'panes',className:boxes?'':'nobox'},pane(im,'a',A,rows),pane(im,'b',B,rows));
+  const bar=el('div',{id:'bar'},el('h1',{textContent:im.name,title:im.name}),el('button',{textContent:'Previous',title:'Left arrow',disabled:k<1,onclick:()=>step(-1)}),el('button',{textContent:'Next',title:'Right arrow',disabled:k>=shown.length-1,onclick:()=>step(1)}),
+    el('button',{textContent:boxes?'Hide boxes':'Show boxes',title:'B',onclick:toggle}),el('button',{textContent:'Whole picture',title:'Or double-click it',onclick:()=>{view={s:1,x:0,y:0};place()}}));
+  const cell=(r,s,o)=>{const l=r[s],td=el('td',{className:'c'+s});if(!l)td.append(el('i',{textContent:'not found'}));else{td.append(r[o]&&!r.same?marked(l.t,r[o].t):l.t);if(r.g&&norm(l.t)===norm(r.g.t))td.append(el('span',{className:'ok',textContent:'✓',title:'Matches the label'}))}return td};
+  const body=el('tbody',{},...rows.map(r=>{const at=(r.b||r.a||r.g).b,tr=el('tr',{className:r.same?'same':'',tabIndex:0},cell(r,'a','b'),cell(r,'b','a'));if(im.gt)tr.append(el('td',r.g?{textContent:r.g.t}:{}, ...(r.g?[]:[el('i',{textContent:'not labelled'})])));
+    const hi=on=>r.rects?.forEach(q=>q.classList.toggle('on',on));tr.onmouseenter=()=>hi(true);tr.onmouseleave=()=>hi(false);tr.onclick=()=>focusLine(im,at);tr.onkeydown=e=>{if(e.key==='Enter')focusLine(im,at)};return tr}));
+  const head=el('tr',{},el('th',{className:'va',textContent:A}),el('th',{className:'vb',textContent:B}));if(im.gt)head.append(el('th',{textContent:'What it says'}));
+  M.replaceChildren(bar,panes,el('table',{},el('thead',{},head),body));M.scrollTop=0;place()}
+const step=n=>{const t=shown[shown.indexOf(cur)+n];if(t)open(t)};
+const toggle=()=>{boxes=!boxes;$('panes').classList.toggle('nobox',!boxes);[...$('bar').children][3].textContent=boxes?'Hide boxes':'Show boxes'};
+addEventListener('keydown',e=>{if(/INPUT|SELECT/.test(e.target.tagName)||e.ctrlKey||e.metaKey||e.altKey)return;if(e.key==='ArrowRight')step(1);else if(e.key==='ArrowLeft')step(-1);else if(e.key==='b'&&cur)toggle()});
+for(const s of['va','vb'])$(s).append(...versions.map(v=>el('option',{value:v,textContent:v})));$('va').value=versions[0];$('vb').value=versions.at(-1);
+$('group').append(el('option',{value:'',textContent:`Every image (${images.length})`}),...[...new Set(images.map(i=>i.group))].map(g=>el('option',{value:g,textContent:`${g} (${images.filter(i=>i.group===g).length})`})));
+for(const s of['va','vb'])$(s).onchange=recompute;for(const s of['group','show','sort'])$(s).onchange=filter;$('find').oninput=filter;
+cur=images.find(i=>i.id===location.hash.slice(1))||null;if(cur)$('show').value='all';recompute();
+</script>
+</html>
