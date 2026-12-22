@@ -48,7 +48,7 @@ held-out games better.
 | horizontal reader | `recognize.onnx` | 7.6 MB | 1.84 M | `hrec-r9avg`; any input width up to 960 px, no character limit |
 | vertical reader | `recognize-vertical.onnx` | 7.5 MB | 1.84 M | `vrec-ft`; any input height up to 480 px, no character limit |
 
-They're in the [releases](https://github.com/seanmcbroom/meikiocr/releases), each with its training checkpoint (`checkpoints/*.pt`, to fine-tune from) and a `MODELS.md` with SHA-256 sums.. To use them in meikiocr:
+They're in the [releases](https://github.com/seanmcbroom/meikiocr/releases), each with its training checkpoint (`checkpoints/*.pt`, to fine-tune from) and a `MODELS.md` with SHA-256 sums. To use them in meikiocr:
 
 ```python
 from meikiocr import MeikiOCR
@@ -113,12 +113,12 @@ sides taking turns.
 
 | meikiocr on the CPU, median ms per screen | rtr46's | new |
 | --- | --- | --- |
-| game screenshots | 202 | **116** |
-| desktop pages | 750 | **208** |
-| everyday desktop | 630 | **172** |
+| game screenshots | 190 | **86** |
+| desktop pages | 716 | **183** |
+| everyday desktop | 577 | **149** |
 
 Firefly no longer runs rtr46's models, so there it's the version before this one against the new one. It runs the CPU with
-4 threads, so a game keeps its cores:
+4 threads, so a game keeps its cores. These were measured before the detector's faster export, which saves a little more:
 
 | Firefly, median ms per screen | before | new |
 | --- | --- | --- |

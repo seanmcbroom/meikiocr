@@ -1,15 +1,15 @@
 # ./training/package.py
 """
-Collect trained models into a release folder that drops into Hotaru (models/meiki-desktop/) and works with meikiocr.
+Collect trained models into a release folder that drops into Firefly (models/meiki-desktop/) and works with meikiocr.
 
     python training/package.py --out training/release/2026-11-28 --checkpoints \
         --det training/runs/det-auth-tbj-ft/det-seg-best.onnx --rec training/runs/hrec-r4/rec.onnx \
         --vrec training/runs/vrec-ft/vrec.onnx
 
-Each given model is copied under Hotaru's file name (detect.onnx, recognize.onnx,
+Each given model is copied under Firefly's file name (detect.onnx, recognize.onnx,
 recognize-vertical.onnx); a slot that isn't given keeps the upstream model and gets no file. A vertical
 model whose ONNX metadata sets meikiocr.vrec_seg_crop (the students from training/rec/) also gets
-recognize-vertical.json, the sidecar Hotaru reads instead (it can't read ONNX metadata). MODELS.md lists
+recognize-vertical.json, the sidecar Firefly reads instead (it can't read ONNX metadata). MODELS.md lists
 each file's source, size, parameter count and SHA-256, and how to use the folder.
 
 With --checkpoints, each model that came from a training run (training/runs/<name>/...) also gets that run's best.pt and
@@ -131,9 +131,8 @@ Each model's training checkpoint (its run's best.pt, PyTorch) and the run's sett
 
 **meikiocr (CLI):** `meikiocr image.png {flags}`
 
-**Hotaru:** copy the `.onnx` files (and `recognize-vertical.json`, if present) into `models/meiki-desktop/`, replacing
-the files of the same name, then choose Settings > Text reader > Models > Desktop pages. `models/meiki/` keeps rtr46's
-models for the Games setting. Vertical text needs Settings > Text reader > Read vertical text.
+**Firefly:** copy the `.onnx` files (and `recognize-vertical.json`, if present) into `models/meiki-desktop/`, replacing
+the files of the same name.
 {ckpt_text}
 ## Licence
 
