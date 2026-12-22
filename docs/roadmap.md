@@ -84,7 +84,8 @@ Layout rule: `meikiocr/` stays a lightweight inference package (numpy, opencv, o
 - [ ] A models release with `hrec-r9avg` (packaged in `training/release/2026-12-22`; publishing is the user's call)
 - [x] Desktop Latin text: Latin-only lines were 17% wrong. Most of it was the export's 48-character cap, not the narrow letters; without it, and with full Latin lines in training, 5.7%
 - [x] Short lines at shorter recognizer inputs, in meikiocr and Firefly (branches `feat/variable-width-readers`, `feat/reader-input-lengths`): CPU time per screen down 24-58%, page CER better or within 0.002 on every set ([benchmark.md](benchmark.md#shorter-inputs-and-no-character-cap))
-- [ ] Speed: the detector is now the largest part of a game screen (76 of 123 ms on the CPU). A lighter head needs retraining
+- [x] Speed: the detector is the largest part of a game screen. The same weights exported differently run about a quarter faster; a narrower head (`det-f24`) cost accuracy on every set (see [benchmark.md](benchmark.md#the-detector-round-of-december-2026))
+- [ ] Recognizer: big decorative lettering (game titles, bosses' names, buttons like AUTO). The detector's second look (`DET_SEG_LARGE_SIDE = 640`) finds it, but the recognizer misreads it. Needs training lines in decorative fonts; then turn the second look on
 - [ ] Vertical reader on short inputs: it runs at `VREC_LENGTHS` with weights trained only on 480 px ones; no real vertical set to check it on
 - [ ] Browser-rendered desktop training pages with exact labels (needs Playwright as a dev-only dependency: ask first)
 

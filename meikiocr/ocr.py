@@ -66,8 +66,9 @@ SEG_SPLIT_FRAC = 0.65     # a region is split at an interior row (column) whose 
                           # of the fullest row on both sides of it: rows of dense dialogue touch in the map and join
 SEG_MERGE_OVERLAP = 0.6   # pieces of one line are joined back (_merge_row_fragments) when they share this much height
 SEG_MERGE_GAP = 0.5       # ...and lie at most this many line heights apart
-DET_SEG_LARGE_SIDE = 640  # ...and once more at this long side, for big lettering (titles, a boss's name): see _add_large_lines
-SEG_LARGE_MIN_PX = 18     # lines from that second look count when at least this thick in its copy
+DET_SEG_LARGE_SIDE = 0    # a second look at a copy with this long side finds big lettering (titles, a boss's name): 640 works,
+                          # 0 is off, since the recognizer misreads most of it. See _add_large_lines
+SEG_LARGE_MIN_PX = 18     # lines from the second look count when at least this thick in its copy
 SEG_LARGE_COVERED = 0.15  # ...and at most this share of them is in the first look's boxes
 DET_SEG_MAX_SIDE = 1600   # a segmentation detector reads the screen scaled to at most this long side
 DET_SEG_MIN_SIDE = 960    # ...and a smaller screen enlarged to this long side (tiny windows' 8 px text; real-screenshot
@@ -1002,8 +1003,8 @@ class MeikiOCR:
         resized = cv2.resize(image, size, interpolation=cv2.INTER_AREA if size[0] < w else cv2.INTER_LINEAR)
         boxes = _suppress_contained_boxes(self._seg_boxes(resized, w, h, conf_threshold))
         # a second look at a smaller copy, for the big lettering the first one can't see whole
-        small = _seg_input_size(w, h, DET_SEG_LARGE_SIDE, min_side=0)
-        if max(small) < max(size):
+        if 0 < DET_SEG_LARGE_SIDE < max(size):
+            small = _seg_input_size(w, h, DET_SEG_LARGE_SIDE, min_side=0)
             resized = cv2.resize(resized, small, interpolation=cv2.INTER_AREA)
             large = [b for b in self._seg_boxes(resized, w, h, conf_threshold)
                      if min(b['bbox'][2] - b['bbox'][0], b['bbox'][3] - b['bbox'][1]) * small[0] / w >= SEG_LARGE_MIN_PX]

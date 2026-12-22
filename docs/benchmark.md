@@ -134,6 +134,10 @@ Findings from this work (both pipelines):
   - *Context plus dropping characters centred above the detected box*: synth vertical CER 0.223 → 0.219 at 1 width, but synth-v2 (the standard set) gets worse, 0.430 → 0.445. Rejected.
 - The spurious horizontal boxes across column tops (see development.md) did not occur on this set, with either stretch or letterbox preprocessing.
 
+## Comparing versions by eye
+
+`bench/site.py` reads folders of images with several versions of the engine, old checkouts included, and writes a local page that shows any two of them side by side: the boxes, each line's text with the differences marked, read times, and the errors where an image has labels. Its docstring has the usage. The page links to the images where they are, so keep it as private as they are (`bench/results/` is git-ignored).
+
 ## synth-v2: real text, more fonts, mostly small text
 
 The standard set from now on. It needs the local corpora built first (`tools/synth/build_corpus.py`, see the generator's docstring) and the same font set; generate it with:
@@ -705,6 +709,25 @@ Firefly, its version before against the new one (vertical text on, two rounds of
 
 - On the GPU, about 70% of a read was Firefly's own JavaScript scaling the screen for the detector, not the models. Rewritten, it gives the same values 2-5x faster.
 - A GPU run costs ~8 ms however small it is, so there Firefly reads short pieces at a longer input when that saves a run (`planBatches`).
+
+## The detector round of December 2026
+
+The aim was a faster detector that leaves icons alone. What it gave is a faster export of the same detector; no retrained one replaced run C's.
+
+**Export.** `training/det/export.py` writes the network differently (`Exported` in `training/det/model.py`): the same weights and the same map to within 5e-7, and byte-identical readings on all five real sets. ONNX Runtime alone on random input, CPU: 114 -> 83 ms at 1600x896, 74 -> 52 at 1280x736; on real game screens 62 -> 48 ms.
+
+**Retrained detectors**, Japanese characters wrong per page (kana and kanji only; English lines, which aren't the goal, dominate the difference on desktop pages otherwise):
+
+| | games | held-out games | desktop | desktop2 |
+| --- | --- | --- | --- | --- |
+| run C (`det-auth-tbj-ft`, current) | 0.119 | 0.121 | **0.122** | **0.051** |
+| `det-hud-ft` | 0.118 | **0.104** | 0.130 | 0.055 |
+| `det-hud2-ft` | 0.124 | 0.115 | 0.130 | 0.051 |
+| E (`det-auth-all-ft`) | **0.088** | 0.117 | 0.127 | 0.057 |
+
+The sets are small: E's lead on games is 27 characters, mostly from one screenshot. `det-f24` (24 channels instead of 64 at stride 4, taught to copy run C) ran in 43 ms instead of 52 at 1280x736 but read all five sets worse, joining neighbouring lines.
+
+**A second look for big lettering** (`DET_SEG_LARGE_SIDE = 640`, off by default). Run C can't see letters over ~100 px whole at full size, but finds many of them in a small copy of the screen: held-out recall 0.894 -> 0.944, with the desktop sets unchanged. The recognizer then misreads most of them (Steins;Gate's AUTO button as "NI"), so it adds little readable text for ~10-20 ms. It's worth turning on once the recognizer reads decorative lettering.
 
 ## Rules for changes
 
