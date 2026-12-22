@@ -279,3 +279,10 @@ def test_dense_latin_lines_are_kept_whole(monkeypatch):
     sampler = data.LineSampler(False, vocab, corpus=gen.Corpus([(["あ"], 1.0)]), fonts=gen.find_fonts()[:1], exclude=set(),
                                seed=2, random_ratio=0.0, latin_font_ratio=1.0)
     assert max(len(sampler.sample()[1]["chars"]) for _ in range(20)) > 48
+
+
+def test_average_takes_the_mean_of_weights_and_keeps_counters():
+    torch = pytest.importorskip("torch")
+    a, b = ({"w": torch.tensor([x, 2.0]), "n": torch.tensor(n)} for x, n in ((1.0, 5), (3.0, 7)))
+    got = _load("average").average([a, b])
+    assert got["w"].tolist() == [2.0, 2.0] and got["n"].item() == 7
