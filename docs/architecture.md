@@ -15,8 +15,8 @@ image (BGR)
   │                                     │                                 │
   └──────────────► _process_recognition_pipeline (once per orientation) ◄─┘
                        │
-                       ├─ _preprocess_for_recognition   (crop, resize, pad; split tall vertical lines)
-                       ├─ _run_recognition_inference    (in chunks of max_batch_size)
+                       ├─ _preprocess_for_recognition   (crop, resize; split long lines)
+                       ├─ _run_recognition_inference    (batches of one input length: _plan_batches, _pack_batch)
                        └─ _postprocess_recognition_results
                               (map to image coordinates → pool segments → 1D NMS → sort → swapped-pair fix)
                               helpers: _map_char_box, _nms_1d, _fix_swapped_pairs
@@ -68,9 +68,9 @@ In `run_ocr`, each box with `h > w` is **vertical** and the rest are **horizonta
 
 `_preprocess_for_recognition` crops `image[y1:y2, x1:x2]` for each box and builds three parallel lists:
 
-- `tensors`: model inputs, normalized to [0, 1], in CHW layout
-- `valid_indices`: the detection-box index each tensor came from
-- `crop_metadata`: `orig_bbox` (the region of the image this tensor covers), plus `effective_w` and `effective_h` (the size of the real content inside the padded tensor)
+- `crops`: the resized uint8 pieces, not padded yet
+- `valid_indices`: the detection-box index each piece came from
+- `crop_metadata`: `orig_bbox` (the region of the image this piece covers), plus `effective_w` and `effective_h` (the size of the real content inside the padded tensor)
 
 Crops are resized with bicubic interpolation when enlarged and bilinear when shrunk (`_crop_interpolation`). Small text is nearly always enlarged (a 10 px line becomes 32 px), and bicubic keeps its strokes sharper: on synth-v2 it lowered line CER from 0.191 to 0.183, and small-text CER from 0.270 to 0.257.
 
@@ -79,12 +79,12 @@ Crops are resized with bicubic interpolation when enlarged and bilinear when shr
 1. A line wider than 40 line-heights (`HREC_MAX_CHARS`; the model reports at most 48 characters) is cut into equal pieces of at most that width, each overlapping its neighbours by half a line-height (`HREC_OVERLAP`), planned by the module-level `_plan_horizontal_segments(x1, x2, line_h)`. Shorter lines are one piece. The pieces share the line's index in `valid_indices`, and the 1D NMS below merges the characters read twice in an overlap, as for vertical segments.
 2. Scale each piece to a height of 32 while keeping its aspect ratio.
 3. If the resulting width is over 960, scale it down again to a width of 960. The height then shrinks below 32.
-4. Pad on the right and bottom with zeros to 32x960.
+4. Pad on the right and bottom with zeros to the input length ([Batching](#batching)): 32x960 for the upstream model.
 
 ### Vertical lines (model input 32 wide x 480 tall)
 
 1. `scale = 32 / crop_width`. Compute the scaled height.
-2. **Scaled height ≤ 320** (`VREC_MAX_CONTENT_HEIGHT`): a single tensor. Resize to 32 wide and pad the bottom to 480.
+2. **Scaled height ≤ 320** (`VREC_MAX_CONTENT_HEIGHT`): a single tensor. Resize to 32 wide and pad the bottom to the input length ([Batching](#batching)): 480 for the upstream model.
 3. **Scaled height > 320:** split the column into overlapping segments (planned by the module-level `_plan_vertical_segments(y1, y2, scale)`):
    - Each segment is 320 pixels tall in scaled space (`VREC_MAX_CONTENT_HEIGHT`), well under the model's 480, so every segment has bottom padding. The vertical recognizer reads short inputs much better than ones filling its 480 pixels: splitting from 320 instead of 480 (with 420-pixel segments) cut vertical CER from 0.223 to 0.127 on synth and from 0.430 to 0.371 on synth-v2 (see [benchmark.md](benchmark.md)).
    - Segments start every 320 − 64 = 256 scaled pixels (`VREC_OVERLAP_PX = 64` of overlap).
@@ -95,7 +95,9 @@ The overlap is there so a character cut in half at one segment boundary appears 
 
 ### Batching
 
-In `run_ocr`, the stacked tensors are sent to the model in chunks of `max_batch_size`, and the outputs are concatenated before postprocessing. The model's second input, `orig_target_sizes`, is always the fixed model size (`[960, 32]` or `[32, 480]`), so the predicted character boxes are in padded-tensor pixel coordinates.
+Text fills only 25-40% of a 960-pixel input on real screens, and a recognizer's time grows with its input length. So each piece goes to the shortest input that holds it (`_plan_batches`): 160, 320, 480, 640 or 960 wide (`HREC_LENGTHS`), or 160, 320 or 480 tall for columns (`VREC_LENGTHS`). This needs a model whose ONNX length axis is dynamic, like the students `training/rec/export.py` writes. A model with a fixed length, like upstream's, gets that length for every piece (`_input_lengths`).
+
+Pieces of one input length are padded and stacked (`_pack_batch`) and sent to the model in chunks of `max_batch_size`; the outputs are concatenated before postprocessing. The model's second input, `orig_target_sizes`, is the batch's own size (`[960, 32]`, say), so the predicted character boxes are in padded-tensor pixel coordinates.
 
 ## 4. Recognition postprocessing
 
@@ -152,6 +154,7 @@ All are module-level constants at the top of `ocr.py`:
 | `INPUT_DET_WIDTH` / `INPUT_DET_HEIGHT` | 960 / 544 | Detection input size; must match the detection model |
 | `INPUT_REC_WIDTH` / `INPUT_REC_HEIGHT` | 960 / 32 | Horizontal recognition input size; must match the model |
 | `INPUT_VREC_WIDTH` / `INPUT_VREC_HEIGHT` | 32 / 480 | Vertical recognition input size; must match the model |
+| `HREC_LENGTHS` / `VREC_LENGTHS` | 160-960 / 160-480 | Input lengths used with a recognizer whose length axis is dynamic; multiples of 32 |
 | `VREC_MAX_CONTENT_HEIGHT` | 320 | A vertical line taller than this (scaled) is split into segments of this height |
 | `VREC_OVERLAP_PX` | 64 | Overlap between neighboring vertical segments, in scaled pixels |
 | `DET_CONTAINMENT_THRESHOLD` / `DET_THICKNESS_RATIO` | 0.8 / 1.5 | A detected line box more than this fraction inside a larger one of similar thickness is dropped as a duplicate |

@@ -29,7 +29,7 @@ Both model families produce the same kind of output: a set of `(labels, boxes, s
 **Trained replacements (optional, `det_model=` / `rec_model=` / `vrec_model=`)**
 
 - The fork's **segmentation detector** (`training/det/`, 0.98 M parameters) has a different contract. It takes `images` only (`float32[N, 3, H, W]`, BGR in [0, 1], H and W multiples of 32) and returns `prob` (`float32[N, 1, H/2, W/2]`, a text-kernel map). meikiocr recognizes it by that single 4-D output (see [architecture.md](architecture.md#segmentation-detector)). It has no box limit.
-- The **recognizer students** (`training/rec/`, 1.84 M parameters) keep the recognizers' contract exactly, including the vocabulary. A vertical student also carries the ONNX metadata `meikiocr.vrec_seg_crop = "0,0"`.
+- The **recognizer students** (`training/rec/`, 1.84 M parameters) keep the recognizers' contract, including the vocabulary. Since December 2026 their length axis is dynamic (W for horizontal, H for vertical: any multiple of 32 up to 960 or 480), and meikiocr then pads each line only to the shortest input that holds it (see [architecture.md](architecture.md#batching)). A vertical student also carries the ONNX metadata `meikiocr.vrec_seg_crop = "0,0"`.
 
 ## Architecture
 
