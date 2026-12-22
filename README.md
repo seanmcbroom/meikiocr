@@ -1,4 +1,5 @@
 
+
 # meikiocr (fork)
 
 [![license: apache 2.0](https://img.shields.io/badge/code-apache%202.0-blue.svg)](LICENSE)
@@ -221,6 +222,8 @@ CER can pass 1 when the junk is longer than its text):
   though still better than with rtr46's models.
 
 Every table, each model swapped in on its own, and the earlier rounds are in [docs/benchmark.md](docs/benchmark.md).
+
+![alt text](docs/images/image.png)
 
 ---
 
