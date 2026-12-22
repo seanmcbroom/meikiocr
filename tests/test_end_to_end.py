@@ -117,6 +117,14 @@ def test_ocr_at_point(ocr, synth_samples):
     assert ocr.ocr_at_point(np.zeros((300, 300, 3), np.uint8), 10, 10) is None
 
 
+def assert_same_reads(a, b):
+    """Same text and boxes; confidences may differ in the last float digits, as lines are read in other batches."""
+    assert [(l["text"], l["is_vertical"], [c["bbox"] for c in l["chars"]]) for l in a] == \
+           [(l["text"], l["is_vertical"], [c["bbox"] for c in l["chars"]]) for l in b]
+    conf = lambda lines: [c["conf"] for l in lines for c in l["chars"]]
+    assert conf(a) == pytest.approx(conf(b), abs=1e-4)
+
+
 def test_frame_cache_matches_fresh_reads(ocr, synth_samples):
     image = max((img for img, _ in synth_samples), key=lambda img: len(ocr.run_detection(img)))
     cache = ocr.frame_cache()
@@ -130,7 +138,7 @@ def test_frame_cache_matches_fresh_reads(ocr, synth_samples):
     corner = image.copy()
     corner[:2, :2] = 255 - corner[:2, :2]
     before = dict(cache.stats)
-    assert cache.run_ocr(corner) == ocr.run_ocr(corner)
+    assert_same_reads(cache.run_ocr(corner), ocr.run_ocr(corner))
     if [b["bbox"] for b in ocr.run_detection(corner)] == [b["bbox"] for b in ocr.run_detection(image)]:
         assert cache.stats["recognized_lines"] == before["recognized_lines"]
 
@@ -138,7 +146,7 @@ def test_frame_cache_matches_fresh_reads(ocr, synth_samples):
     changed = image.copy()
     x1, y1, x2, y2 = ocr.run_detection(image)[0]["bbox"]
     changed[y1:y2, x1:x2] = 0
-    assert cache.run_ocr(changed) == ocr.run_ocr(changed)
+    assert_same_reads(cache.run_ocr(changed), ocr.run_ocr(changed))
 
 
 def test_local_model_files(ocr, synth_samples):
