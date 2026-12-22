@@ -214,3 +214,54 @@ def test_written_out_encoder_matches_pytorchs():
     with torch.no_grad():
         f = model.proj(model.backbone((x - 0.5) / 0.25).flatten(2)).transpose(1, 2) + model.pos[:, :80]
         assert torch.allclose(model.encode(x), model.norm(model.encoder(f)), atol=1e-5)
+
+
+def test_batches_by_length_groups_lines_by_the_input_that_holds_them():
+    import itertools
+    import random
+    rng = random.Random(0)
+    stream = ((i, {"content": rng.randint(1, 960)}) for i in itertools.count())
+    lengths = (160, 320, 480, 640, 960)
+    snug = total = 0
+    for n, samples in itertools.islice(data.batches_by_length(stream, lengths, 4, random.Random(1)), 100):
+        assert len(samples) == 4 and all(t["content"] <= n for _, t in samples)
+        snug += sum(n == next(l for l in lengths if l >= t["content"]) for _, t in samples)
+        total += 4
+    assert 0.75 < snug / total < 1  # mostly the pipeline's choice, sometimes a longer input
+    one = data.batches_by_length(stream, lengths, 4, random.Random(1), longer=0.0)
+    n, samples = next(one)
+    assert all(n == next(l for l in lengths if l >= t["content"]) for _, t in samples)
+
+
+def test_latin_font_and_voicing_blocks_are_off_by_default_and_labelled_as_drawn():
+    gen = pytest.importorskip("generate")
+    fonts = gen.find_fonts()
+    if not fonts:
+        pytest.skip("no Japanese fonts")
+    text = "ホテルでごはんをたべる"
+    corpus = gen.Corpus([([text], 1.0)])
+    kana = "".join(data.VOICING) + text
+    chars = sorted(set(kana) | {chr(c) for c in range(33, 127)} - set("+-<=>") | {"¥"})
+    vocab = {ord(c): i for i, c in enumerate(chars)}
+    kw = dict(corpus=corpus, fonts=fonts[:1], exclude=set(), random_ratio=0.0)
+
+    a = data.LineSampler(False, vocab, seed=5, **kw)
+    b = data.LineSampler(False, vocab, seed=5, latin_font_ratio=0.0, voicing_ratio=0.0, **kw)
+    for _ in range(3):
+        (ia, ta), (ib, tb) = a.sample(), b.sample()
+        assert ta["text"] == tb["text"] and np.array_equal(ia, ib)
+
+    voiced = data.LineSampler(False, vocab, seed=6, voicing_ratio=1.0, **kw)
+    info = gen.FontInfo.get(fonts[0])
+    base = lambda c: min(c + data.VOICING.get(c, ""))
+    seen = {voiced._shuffled_voicing(info, 30) for _ in range(20)} - {None}
+    assert len(seen) > 5 and any("".join(map(base, t)) in "".join(map(base, text)) for t in seen)
+    assert voiced.sample()[1]["text"]
+
+    latin = data.LineSampler(False, vocab, seed=7, latin_font_ratio=1.0, **kw)
+    if not latin.latin_fonts:
+        pytest.skip("no Latin UI fonts")
+    for _ in range(5):
+        t = latin.sample()[1]
+        assert t["text"].isascii() or "¥" in t["text"]
+        assert [chars[c[0]] for c in t["chars"]] == list(t["text"])

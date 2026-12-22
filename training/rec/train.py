@@ -41,6 +41,7 @@ from pseudo_label import load_pseudo  # noqa: E402
 from vocab import load_vocab  # noqa: E402
 
 from meikiocr import MeikiOCR  # noqa: E402
+from meikiocr.ocr import HREC_LENGTHS, VREC_LENGTHS  # noqa: E402
 
 BANDS = (("small", 0, 16), ("medium", 16, 24), ("large", 24, 10 ** 9))
 VAL_COLUMNS = ["precision", "recall", "f1", "cer", "cer_small", "cer_medium", "cer_large", "first_char_miss"]
@@ -177,6 +178,16 @@ def main():
                     help="share of horizontal lines that are Latin-script text (English, URLs, code, numbers)")
     ap.add_argument("--cite-ratio", type=float, default=0.0,
                     help="share of horizontal rendered lines with Wikipedia-style citation marks ([58], [要出典])")
+    ap.add_argument("--latin-font-ratio", type=float, default=0.0,
+                    help="share of horizontal rendered blocks that are Latin text in desktop UI fonts (Segoe UI, Arial...)")
+    ap.add_argument("--voicing-ratio", type=float, default=0.0,
+                    help="share of rendered blocks with shuffled voicing marks (ka/ga, ho/bo/po)")
+    ap.add_argument("--mixed-lengths", action="store_true",
+                    help="train on the input lengths the pipeline uses (HREC_LENGTHS / VREC_LENGTHS), one per batch, "
+                         "instead of padding every line to the full length, and validate the same way")
+    ap.add_argument("--freeze-bn", action="store_true",
+                    help="keep the batch-norm statistics of --init (short fine-tunes: batches of one length are not "
+                         "a fair sample of all lines)")
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--init", type=Path, help="start from these weights (e.g. another run's best.pt)")
     ap.add_argument("--seed", type=int, default=1)
@@ -219,6 +230,15 @@ def main():
         mon.say("teacher " + " ".join(f"{k} {v:.4f}" for k, v in teacher.items())
                 + f" ({len(val)} images, {time.perf_counter() - t:.0f} s)")
     setattr(ocr, key, student)
+    if args.mixed_lengths:
+        ocr.rec_lengths, ocr.vrec_lengths = HREC_LENGTHS, VREC_LENGTHS
+
+    def train_mode():
+        model.train()
+        if args.freeze_bn:
+            for m in model.modules():
+                if isinstance(m, torch.nn.modules.batchnorm._BatchNorm):
+                    m.eval()
 
     def lr_at(i):
         if i < args.warmup:
@@ -230,11 +250,13 @@ def main():
         mon.say(f"{len(pseudo)} pseudo-labeled screens from {args.pseudo_dir}, ratio {args.pseudo_ratio}")
     loader = torch.utils.data.DataLoader(LineDataset(args.vertical, vocab, model.stride, args.seed + start, pseudo,
                                                      args.pseudo_ratio, args.latin_ratio, args.pseudo_max_repeats,
-                                                     args.pseudo_hard_weight, args.cite_ratio),
-                                         batch_size=args.batch, num_workers=args.workers, pin_memory=True,
+                                                     args.pseudo_hard_weight, args.cite_ratio,
+                                                     args.batch if args.mixed_lengths else 0,
+                                                     args.latin_font_ratio, args.voicing_ratio),
+                                         batch_size=None if args.mixed_lengths else args.batch, num_workers=args.workers, pin_memory=True,
                                          persistent_workers=args.workers > 0,
                                          prefetch_factor=4 if args.workers else None)
-    model.train()
+    train_mode()
     it, t0, wait, stats = start, time.perf_counter(), 0.0, []
     t_fetch = time.perf_counter()
     try:
@@ -264,7 +286,7 @@ def main():
                 t = time.perf_counter()
                 model.eval()
                 r = score(ocr, val, progress=mon.val_progress)
-                model.train()
+                train_mode()
                 if mon.val(it, r, time.perf_counter() - t):
                     best = r["f1"]
                     torch.save({"model": model.state_dict(), "config": config, "iter": it, "val": r}, run / "best.pt")

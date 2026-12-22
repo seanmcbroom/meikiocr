@@ -8,6 +8,8 @@ The characters + - < = > are never produced: the recognizers' vocabulary (the up
 for them.
 """
 
+from pathlib import Path
+
 WORDS = """
 the be to of and a in that have it for not on with he as you do at this but his by from they we say her
 she or an will my one all would there their what so up out if about who get which go me when make can like
@@ -34,6 +36,15 @@ TLDS = ["com", "jp", "co.jp", "net", "org", "io", "dev", "ne.jp", "or.jp", "app"
 EXTS = ["txt", "md", "png", "jpg", "exe", "zip", "json", "py", "ts", "js", "html", "pdf", "mp4", "csv", "log"]
 PUNCT = [",", ".", "!", "?", ":", ";", "'", '"', "(", ")", "/", "&", "#", "@", "%", "*", "_", "|", "~"]
 BANNED = set("+-<=>")
+# Fonts desktop pages set Latin text in. They have no kana, so generate.find_fonts never returns them.
+LATIN_FONTS = ["segoeui.ttf", "seguisb.ttf", "segoeuib.ttf", "arial.ttf", "arialbd.ttf", "verdana.ttf", "tahoma.ttf",
+               "calibri.ttf", "trebuc.ttf", "micross.ttf", "bahnschrift.ttf", "framd.ttf", "consola.ttf", "cour.ttf",
+               "lucon.ttf", "times.ttf", "georgia.ttf"]
+
+
+def find_latin_fonts(folder="C:/Windows/Fonts"):
+    """The LATIN_FONTS installed in `folder` (Windows' by default)."""
+    return [str(p) for p in (Path(folder) / name for name in LATIN_FONTS) if p.exists()]
 
 
 def _word(rng):

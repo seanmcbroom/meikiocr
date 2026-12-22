@@ -19,7 +19,8 @@ one cut more than that is ignored in the loss rather than labeled either way.
 Text is drawn from the synth corpora, keeping only lines the teacher's vocabulary covers (through
 vocab_class, so full-width ？！１Ａ count as the ASCII classes the teacher has), and never a line that
 appears in any benchmark set (bench/data/*/*.json). A `random_ratio` of lines are instead random strings
-of kana and kanji from the vocabulary, so rare characters get practice too. With `pseudo`, some lines come from real
+of kana and kanji from the vocabulary, so rare characters get practice too. `latin_font_ratio` and `voicing_ratio`
+add blocks of Latin text in desktop UI fonts and of lines with their voicing marks shuffled. With `pseudo`, some lines come from real
 screenshots instead: teacher-labeled lines whose text is trusted (training/pseudo_label.py, "text_ok"),
 boxed and cut the same way.
 """
@@ -40,7 +41,8 @@ sys.path.insert(0, str(ROOT / "tools" / "synth"))
 sys.path.insert(0, str(ROOT))
 
 import generate as G  # noqa: E402
-from meikiocr.ocr import (INPUT_REC_HEIGHT, INPUT_REC_WIDTH, INPUT_VREC_HEIGHT, INPUT_VREC_WIDTH,  # noqa: E402
+from meikiocr.ocr import (HREC_LENGTHS, INPUT_REC_HEIGHT, INPUT_REC_WIDTH, INPUT_VREC_HEIGHT,  # noqa: E402
+                          INPUT_VREC_WIDTH, VREC_LENGTHS,
                           _crop_interpolation, _plan_horizontal_segments, _plan_vertical_segments)
 
 # (weight, min px, max px) of the text size on screen
@@ -49,6 +51,14 @@ SIZE_BANDS = [(0.35, 9, 12), (0.25, 13, 16), (0.2, 17, 24), (0.2, 25, 48)]
 ROTATE_IN_VERTICAL = set("ー「」『』（）()…～〜―-－‥＜＞〈〉《》【】［］｛｝[]{}=＝")
 # small characters that sit in the top-right of their cell in vertical text
 TOP_RIGHT_IN_VERTICAL = set("、。，．ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ")
+# Latin text in UI fonts, and lines with shuffled voicing marks, are drawn at the sizes where they are misread
+LATIN_FONT_BANDS = [(0.5, 9, 13), (0.3, 14, 18), (0.2, 19, 32)]
+VOICING_BANDS = [(0.7, 9, 16), (0.3, 17, 30)]
+# kana that differ only by a voicing mark
+VOICING = {c: group.replace(c, "") for group in
+           ["かが", "きぎ", "くぐ", "けげ", "こご", "さざ", "しじ", "すず", "せぜ", "そぞ", "ただ", "ちぢ", "つづ", "てで", "とど",
+            "はばぱ", "ひびぴ", "ふぶぷ", "へべぺ", "ほぼぽ", "カガ", "キギ", "クグ", "ケゲ", "コゴ", "サザ", "シジ", "スズ", "セゼ",
+            "ソゾ", "タダ", "チヂ", "ツヅ", "テデ", "トド", "ハバパ", "ヒビピ", "フブプ", "ヘベペ", "ホボポ", "ウヴ"] for c in group}
 KEEP = 0.6      # a character this much inside a piece is a target
 IGNORE = 0.25   # one between IGNORE and KEEP inside is masked out of the loss
 
@@ -98,7 +108,7 @@ class LineSampler:
 
     def __init__(self, vertical, vocab, corpus=None, fonts=None, exclude=None, seed=0, max_chars=None,
                  pseudo=(), pseudo_ratio=0.0, random_ratio=0.1, latin_ratio=0.0, pseudo_max_repeats=0,
-                 pseudo_hard_weight=1.0, cite_ratio=0.0):
+                 pseudo_hard_weight=1.0, cite_ratio=0.0, latin_font_ratio=0.0, voicing_ratio=0.0):
         """`pseudo`: records from training/pseudo_label.load_pseudo; their lines of this orientation (with
         every character in the vocabulary) are used a `pseudo_ratio` of the time instead of rendered ones.
         With pseudo_max_repeats, at most that many lines with the same text are kept (dialogue stays on screen
@@ -112,7 +122,11 @@ class LineSampler:
         commands, numbers, product names inside Japanese.
         `cite_ratio` of horizontal rendered lines get 1-2 Wikipedia-style citation marks ("[58]", "[要出典]",
         "[注釈 3]"): smaller, raised to the top of the line, usually link blue. At 0 nothing changes, not even the
-        random draws, so earlier runs render the same lines."""
+        random draws, so earlier runs render the same lines.
+        `latin_font_ratio` of horizontal rendered blocks are Latin-only text in the fonts desktop pages use for it
+        (latin.find_latin_fonts; the Japanese fonts' own Latin letters look different). `voicing_ratio` of rendered
+        blocks are corpus lines whose voicing marks are shuffled (か/が, ホ/ボ/ポ), so the mark has to be seen and
+        can't be guessed from the word. Both mostly small. At 0 they change nothing either."""
         self.vertical = vertical
         self.exclude = benchmark_texts() if exclude is None else exclude
         held_out = {t for t in (unicodedata.normalize("NFKC", e) for e in self.exclude) if len(t) >= 4}
@@ -161,6 +175,14 @@ class LineSampler:
         self.random_ratio = random_ratio
         self.latin_ratio = 0.0 if vertical else latin_ratio
         self.cite_ratio = 0.0 if vertical else cite_ratio
+        self.voicing_ratio = voicing_ratio
+        self.latin_fonts = []
+        if latin_font_ratio and not vertical:
+            from latin import find_latin_fonts
+            self.latin_fonts = find_latin_fonts()
+            if not self.latin_fonts:
+                print("warning: no Latin UI fonts found, latin_font_ratio is ignored", file=sys.stderr)
+        self.latin_font_ratio = latin_font_ratio if self.latin_fonts else 0.0
         # kana and kanji, each as likely as the next: rare characters get as much practice as common ones
         self.random_pool = [chr(c) for c in vocab if 0x3041 <= c <= 0x30FA or 0x4E00 <= c <= 0x9FFF]
 
@@ -208,6 +230,26 @@ class LineSampler:
             if not _strip(t):
                 return None
         return t
+
+    def _latin_ui_text(self, info, n_max):
+        """A line of Latin-only text the font covers."""
+        from latin import latin_text
+        for _ in range(10):
+            t = latin_text(self.rng)[:n_max].strip()
+            if self._ok(t, info):
+                return t
+        return None
+
+    def _shuffled_voicing(self, info, n_max):
+        """A line of _text with about half of its voiceable kana given another voicing."""
+        rng = self.rng
+        for _ in range(10):
+            t = self._text(info, n_max)
+            if t and any(c in VOICING for c in t):
+                t = "".join(rng.choice(VOICING[c]) if c in VOICING and rng.random() < 0.5 else c for c in t)
+                if self._ok(t, info):
+                    return t
+        return None
 
     # --- drawing ----------------------------------------------------------------------------------
 
@@ -301,15 +343,20 @@ class LineSampler:
     def _render_block(self):
         """Draws 1-4 lines; returns (BGR image, [[(char, ink box)] per line], size)."""
         rng = self.rng
-        target = pick_band(rng)
+        make_text, fonts, bands = self._text, self.fonts, SIZE_BANDS
+        if self.latin_font_ratio and rng.random() < self.latin_font_ratio:
+            make_text, fonts, bands = self._latin_ui_text, self.latin_fonts, LATIN_FONT_BANDS
+        elif self.voicing_ratio and rng.random() < self.voicing_ratio:
+            make_text, bands = self._shuffled_voicing, VOICING_BANDS
+        target = pick_band(rng, bands)
         pixel_scale = rng.choice([2, 3]) if rng.random() < 0.1 and target >= 16 else 1
         size = max(8, round(target / pixel_scale)) if pixel_scale > 1 else target
-        info = G.FontInfo.get(rng.choice(self.fonts))
+        info = G.FontInfo.get(rng.choice(fonts))
         font, _ = info.load(size, rng)
         n_lines = rng.choice([1, 1, 2, 3, 4])
         # long enough to exercise splitting: vertical columns past 320 px scaled, horizontal past 40 heights
         n_max = rng.choice([8, 16, 30]) if self.vertical else rng.choice([12, 30, 60])
-        texts = [t for t in (self._text(info, n_max) for _ in range(n_lines)) if t]
+        texts = [t for t in (make_text(info, n_max) for _ in range(n_lines)) if t]
         if not texts:
             return None
 
@@ -437,7 +484,7 @@ class LineSampler:
 
     def sample(self):
         """(image float32 CHW BGR in [0,1], targets) where targets = {'chars': [(class, u1, u2, v1, v2)],
-        'ignore': [(u1, u2)], 'text': str, 'size': px}; u along the reading direction in model pixels."""
+        'ignore': [(u1, u2)], 'text': str, 'size': px, 'content': length without padding}; u along the reading direction in model pixels."""
         for _ in range(20):
             use_pseudo = self.pseudo_ratio and self.rng.random() < self.pseudo_ratio
             block = self._pseudo_block() if use_pseudo else self._render_block()
@@ -468,7 +515,7 @@ class LineSampler:
             if not targets or len(targets) > self.max_chars:
                 continue
             return (tensor.astype(np.float32) / 255.0).transpose(2, 0, 1), {
-                "chars": targets, "ignore": ignore, "size": size, "text": "".join(text)}
+                "chars": targets, "ignore": ignore, "size": size, "text": "".join(text), "content": content}
         raise RuntimeError("could not render a sample in 20 tries")
 
 
@@ -505,6 +552,21 @@ def dense_targets(chars, ignore, length, stride, vertical_thickness=32):
     return heat, cls, reg, mask
 
 
+def batches_by_length(samples, lengths, batch, rng, longer=0.25):
+    """Groups an endless stream of (image, targets) samples into lists of `batch` that share an input length:
+    yields (length, [samples]). A sample's length is the shortest of `lengths` that holds its content, as in the
+    pipeline (_plan_batches), or, a `longer` share of the time, a random longer one, so the model keeps reading
+    lines with a lot of padding too."""
+    waiting = {n: [] for n in lengths}
+    for sample in samples:
+        fits = [n for n in lengths if n >= sample[1]["content"]]
+        n = rng.choice(fits) if rng.random() < longer else fits[0]
+        waiting[n].append(sample)
+        if len(waiting[n]) == batch:
+            yield n, waiting[n]
+            waiting[n] = []
+
+
 try:
     import torch
 
@@ -512,11 +574,16 @@ try:
         """Endless samples; each DataLoader worker renders with its own seed."""
 
         def __init__(self, vertical, vocab, stride, seed, pseudo=(), pseudo_ratio=0.0, latin_ratio=0.0,
-                     pseudo_max_repeats=0, pseudo_hard_weight=1.0, cite_ratio=0.0):
+                     pseudo_max_repeats=0, pseudo_hard_weight=1.0, cite_ratio=0.0, mixed_batch=0,
+                     latin_font_ratio=0.0, voicing_ratio=0.0):
+            """With `mixed_batch`, yields whole batches of that size, each of one input length
+            (batches_by_length; use DataLoader(batch_size=None)); else single full-length samples."""
+            self.mixed_batch = mixed_batch
             self.vertical, self.vocab, self.stride, self.seed = vertical, vocab, stride, seed
             self.pseudo, self.pseudo_ratio, self.latin_ratio = pseudo, pseudo_ratio, latin_ratio
             self.pseudo_max_repeats, self.pseudo_hard_weight = pseudo_max_repeats, pseudo_hard_weight
             self.cite_ratio = cite_ratio
+            self.latin_font_ratio, self.voicing_ratio = latin_font_ratio, voicing_ratio
 
         def __iter__(self):
             info = torch.utils.data.get_worker_info()
@@ -524,12 +591,22 @@ try:
             sampler = LineSampler(self.vertical, self.vocab, seed=self.seed * 1000 + wid, pseudo=self.pseudo,
                                   pseudo_ratio=self.pseudo_ratio, latin_ratio=self.latin_ratio,
                                   pseudo_max_repeats=self.pseudo_max_repeats, pseudo_hard_weight=self.pseudo_hard_weight,
-                                  cite_ratio=self.cite_ratio)
+                                  cite_ratio=self.cite_ratio, latin_font_ratio=self.latin_font_ratio,
+                                  voicing_ratio=self.voicing_ratio)
+            if self.mixed_batch:
+                stream = iter(sampler.sample, None)
+                lengths = VREC_LENGTHS if self.vertical else HREC_LENGTHS
+                rng = random.Random(self.seed * 1000 + wid + 500)
+                for length, samples in batches_by_length(stream, lengths, self.mixed_batch, rng):
+                    rows = [self._tensors(img, t, length) for img, t in samples]
+                    yield tuple(torch.stack(column) for column in zip(*rows))
             length = INPUT_VREC_HEIGHT if self.vertical else INPUT_REC_WIDTH
             while True:
-                img, t = sampler.sample()
-                heat, cls, reg, mask = dense_targets(t["chars"], t["ignore"], length, self.stride)
-                yield (torch.from_numpy(img), torch.from_numpy(heat), torch.from_numpy(cls),
-                       torch.from_numpy(reg), torch.from_numpy(mask))
+                yield self._tensors(*sampler.sample(), length)
+
+        def _tensors(self, img, t, length):
+            img = np.ascontiguousarray(img[:, :length] if self.vertical else img[:, :, :length])
+            return tuple(torch.from_numpy(a) for a in
+                         (img, *dense_targets(t["chars"], t["ignore"], length, self.stride)))
 except ImportError:  # the data module is usable without torch (tests, previews)
     pass
