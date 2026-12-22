@@ -10,6 +10,7 @@ signature as a segmentation detector (MeikiOCR(det_model=...)).
 """
 
 import argparse
+import copy
 import sys
 from pathlib import Path
 
@@ -19,7 +20,7 @@ import torch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from model import TextDetector  # noqa: E402
+from model import Exported, TextDetector  # noqa: E402
 
 
 def main():
@@ -31,13 +32,13 @@ def main():
 
     ck = torch.load(args.checkpoint, map_location="cpu")
     cfg = ck["config"]
-    model = TextDetector(cfg["variant"], cfg["stride"], pretrained=False)
+    model = TextDetector(cfg["variant"], cfg["stride"], pretrained=False, fine=cfg.get("fine"))
     model.load_state_dict(ck["model"])
     model.eval()
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     dummy = torch.rand(1, 3, 544, 960)
-    torch.onnx.export(model, dummy, str(args.out), input_names=["images"], output_names=["prob"],
+    torch.onnx.export(Exported(copy.deepcopy(model)), dummy, str(args.out), input_names=["images"], output_names=["prob"],
                       dynamic_axes={"images": {0: "N", 2: "H", 3: "W"}, "prob": {0: "N", 2: "h", 3: "w"}},
                       opset_version=args.opset, dynamo=False)
 

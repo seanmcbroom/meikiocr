@@ -1,10 +1,16 @@
 # ./tests/test_det_targets.py
 """Detector training targets (training/det/data.py) must round-trip through the pipeline's postprocessing."""
 
+import copy
+import importlib.util
+from pathlib import Path
+
 import pytest
 
 from data import crop_boxes, kernel_targets
 from meikiocr.ocr import _boxes_from_text_map
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.mark.parametrize("stride", [2, 4])
@@ -49,3 +55,47 @@ def test_negatives_weigh_more_but_stay_background():
     assert mask[20:25, 0:10].sum() == 0                  # an ignore region stays masked inside a negative
     plain, plain_mask = kernel_targets([(0, 0, 40, 20)], 64, 64, 2)
     assert (plain == kernel).all() and plain_mask.min() == plain_mask.max() == 1.0
+
+
+def _det_model():
+    pytest.importorskip("torch")
+    pytest.importorskip("torchvision")
+    spec = importlib.util.spec_from_file_location("det_model", ROOT / "training" / "det" / "model.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("kw", [{}, {"fine": 32}, {"stride": 4}])
+def test_exported_detector_computes_the_same_map(kw):
+    model_mod = _det_model()
+    import torch
+    torch.manual_seed(0)
+    model = model_mod.TextDetector("small", pretrained=False, **({"stride": 2} | kw))
+    torch.nn.init.constant_(model.out.bias, 0.0)
+    model.out.weight.data *= 300  # an untrained map is nearly flat, and a flat one would match anything
+    model.train()
+    with torch.no_grad():
+        model(torch.rand(2, 3, 64, 96))  # batch-norm statistics that aren't the defaults
+        model.eval()
+        x = torch.rand(2, 3, 96, 160)
+        want = model(x)
+        got = model_mod.Exported(copy.deepcopy(model))(x)
+    assert want.std() > 0.02
+    assert torch.allclose(got, want, atol=1e-5)
+
+
+def test_slim_state_keeps_the_map_when_the_dropped_channels_do_nothing():
+    model_mod = _det_model()
+    import torch
+    torch.manual_seed(0)
+    wide = model_mod.TextDetector("small", 2, pretrained=False).eval()
+    keep = torch.arange(0, 64, 2)
+    dead = torch.arange(1, 64, 2)
+    wide.head[0][3].weight.data[:, dead] = 0  # nothing after the first depthwise layer reads these
+    wide.head[1][3].weight.data[:, dead] = 0
+    slim = model_mod.TextDetector("small", 2, pretrained=False, fine=32).eval()
+    slim.load_state_dict(model_mod.slim_state(wide.state_dict(), len(keep)))
+    x = torch.rand(1, 3, 96, 160)
+    with torch.no_grad():
+        assert torch.allclose(slim.logits(x), wide.logits(x), atol=1e-5)
