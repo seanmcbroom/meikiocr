@@ -998,23 +998,25 @@ class MeikiOCR:
 
     def _run_seg_detection(self, image, conf_threshold):
         h, w = image.shape[:2]
-        iw, ih = _seg_input_size(w, h, DET_SEG_MAX_SIDE)
-        boxes = _suppress_contained_boxes(self._seg_boxes(image, iw, ih, conf_threshold))
+        size = _seg_input_size(w, h, DET_SEG_MAX_SIDE)
+        resized = cv2.resize(image, size, interpolation=cv2.INTER_AREA if size[0] < w else cv2.INTER_LINEAR)
+        boxes = _suppress_contained_boxes(self._seg_boxes(resized, w, h, conf_threshold))
         # a second look at a smaller copy, for the big lettering the first one can't see whole
-        lw, lh = _seg_input_size(w, h, DET_SEG_LARGE_SIDE, min_side=0)
-        if max(lw, lh) < max(iw, ih):
-            large = [b for b in self._seg_boxes(image, lw, lh, conf_threshold)
-                     if min(b['bbox'][2] - b['bbox'][0], b['bbox'][3] - b['bbox'][1]) * lw / w >= SEG_LARGE_MIN_PX]
+        small = _seg_input_size(w, h, DET_SEG_LARGE_SIDE, min_side=0)
+        if max(small) < max(size):
+            resized = cv2.resize(resized, small, interpolation=cv2.INTER_AREA)
+            large = [b for b in self._seg_boxes(resized, w, h, conf_threshold)
+                     if min(b['bbox'][2] - b['bbox'][0], b['bbox'][3] - b['bbox'][1]) * small[0] / w >= SEG_LARGE_MIN_PX]
             boxes = _add_large_lines(boxes, large)
         return _reading_order(boxes)
 
-    def _seg_boxes(self, image, iw, ih, conf_threshold):
-        h, w = image.shape[:2]
-        resized = cv2.resize(image, (iw, ih), interpolation=cv2.INTER_AREA if iw < w else cv2.INTER_LINEAR)
-        tensor = (resized.astype(np.float32) / 255.0).transpose(2, 0, 1)[None]
+    def _seg_boxes(self, resized, w, h, conf_threshold):
+        """The lines the segmentation detector finds in `resized`, in the coordinates of its w x h original."""
+        # planes one after the other in memory: a transposed view of the image is several ms slower to run
+        tensor = cv2.dnn.blobFromImage(resized, 1 / 255.0)
         prob = self.det_session.run(None, {self.det_session.get_inputs()[0].name: tensor})[0][0, 0]
-        boxes = _boxes_from_text_map(prob, w / prob.shape[1], h / prob.shape[0], w, h, conf_threshold)
-        return _merge_row_fragments(boxes)
+        return _merge_row_fragments(
+            _boxes_from_text_map(prob, w / prob.shape[1], h / prob.shape[0], w, h, conf_threshold))
 
     def _run_detection_inference(self, tensor: np.ndarray, scale):
         inputs = {
