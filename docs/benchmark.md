@@ -657,6 +657,55 @@ Readers alone (the labelled boxes, widened 0.1 of the line's thickness): rtr46's
 - Line CER is the steadier number here. Page CER joins every line in reading order, and on pages with a sidebar a slightly different box can change how sidebar entries interleave with the article. On d21, the new set's lines carry 46 errors but its page score counts 109.
 - Merged boxes are rare: each detector makes two boxes that swallow several labelled rows. Run C's one on d03 joins three body lines with the calligraphy image beside them.
 
+## Shorter inputs and no character cap
+
+Two changes to the readers (December 2026), measured with the same detector (run C) on the CPU, `--iou 0.3` on the real sets:
+
+- **Shorter inputs.** Text fills only 25-40% of a 960 px input on real screens. Readers exported with a dynamic length read each piece at the shortest of `HREC_LENGTHS` / `VREC_LENGTHS` that holds it ([architecture.md](architecture.md#batching)).
+- **No character cap.** The export reported the best 48 characters of a piece, like the upstream reader, but a 960 px piece of English holds about 70, so the rest were dropped. It now reports every character it finds.
+
+| page CER | rtr46's | R7 before | R7, both changes | R8 | R9 | average of R7 and R9 |
+| --- | --- | --- | --- | --- | --- | --- |
+| everyday desktop (`real-desktop2`) | 0.173 | 0.110 | 0.075 | **0.069** | **0.069** | 0.071 |
+| desktop pages (`real-desktop`) | 0.290 | 0.180 | 0.167 | 0.162 | 0.160 | **0.158** |
+| game screenshots (`real-game`) | 0.180 | 0.160 | **0.148** | 0.149 | 0.152 | 0.149 |
+| held-out games (`real-heldout`) | **0.131** | 0.183 | 0.184 | 0.186 | 0.185 | 0.185 |
+| Taiko (`real-heldout-taiko`) | 0.763 | 0.624 | **0.609** | 0.631 | 0.631 | 0.617 |
+| synth-v2 | 0.157 | **0.005** | **0.005** | **0.005** | **0.005** | **0.005** |
+| synth-long | 0.070 | 0.045 | 0.037 | 0.037 | 0.037 | **0.036** |
+
+- A candidate had to stay within 0.005 of R7's page CER on every set. R8 and R9 ([training.md](training.md#recognizer-students)) read desktop pages best but lose 0.007 on Taiko, so neither passed. The plain average of R7's and R9's weights (`training/rec/average.py`) does. It was the only mix tried, and it was judged on these same sets.
+- The cap is where the English went. On the everyday desktop set, full pipeline, Latin-only lines go from 17.0% wrong (rtr46's models 24.9%) to 5.7%, and lines with Japanese from 5.7% to 4.5% (13.3%).
+- The first version of the shorter-input export looked like a loss (`real-desktop` 0.180 -> 0.188). It picked the 48 *hottest* slots before classifying them, where the old one kept the 48 best *scores*, so on long lines doubtful peaks pushed out real letters. The export check compared the new graph only with itself and couldn't see it.
+- Models with a fixed input length, rtr46's included, give byte-identical `--dump-predictions` on all eight sets, so `baseline.json` still stands.
+
+Speed, meikiocr on the CPU, two passes after a warm-up, nothing else running and the model sets taking turns on each screen:
+
+| median ms per screen | rtr46's | R7 before | new | horizontal reader's part, mean |
+| --- | --- | --- | --- | --- |
+| game screenshots | 202 | 153 | **116** | 149 / 93 / 28 |
+| desktop pages | 750 | 501 | **208** | 557 / 350 / 139 |
+| everyday desktop | 630 | 392 | **172** | 539 / 330 / 127 |
+
+The detector is now the largest part of a game screen (76 of 123 ms, mean).
+
+Firefly, its version before against the new one (vertical text on, two rounds of three reads per screen, the first read of each left out):
+
+| | game screenshots | desktop pages |
+| --- | --- | --- |
+| CPU, median ms | 248 -> **168** | 718 -> **298** |
+| GPU (WebGPU), median ms | 87 -> **71** | 177 -> **114** |
+| GPU, slowest read | 818 -> **263** | 237 -> **208** |
+| GPU memory | 1.89 -> **1.44 GB** | 1.77 -> **1.43 GB** |
+
+| Firefly, page CER | everyday desktop | desktop pages | game screenshots | held-out games | Taiko |
+| --- | --- | --- | --- | --- | --- |
+| before | 0.110 | 0.181 | 0.174 | 0.186 | 0.730 |
+| new | **0.071** | **0.161** | **0.164** | **0.185** | **0.723** |
+
+- On the GPU, about 70% of a read was Firefly's own JavaScript scaling the screen for the detector, not the models. Rewritten, it gives the same values 2-5x faster.
+- A GPU run costs ~8 ms however small it is, so there Firefly reads short pieces at a longer input when that saves a run (`planBatches`).
+
 ## Rules for changes
 
 1. Pipeline refactors: `--dump-predictions` output must be byte-identical before and after.

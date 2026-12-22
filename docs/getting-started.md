@@ -65,5 +65,5 @@ python demo.py
 ## What it is good at, and what it isn't
 
 - Built for **rendered** text: game dialogue boxes, menus, UI. Handwriting and photographed real-world scene text are out of scope and will perform poorly.
-- At most **64 text lines** per image and about **48 characters per line** (model limits).
+- At most **64 text lines** per image and about **48 characters per line piece** (limits of the upstream models; the trained ones have neither).
 - **Vertical text** is supported but is less accurate than horizontal text.

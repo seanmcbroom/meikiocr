@@ -64,7 +64,7 @@ The teacher's role is narrower than "distillation" usually suggests. The student
 
 1. **Vocabulary and output format.**
    - `training/rec/vocab.py` reads the teacher's `char_code_lut` (4372 code points), and the recognizer students use the same class list.
-   - They keep the same ONNX inputs and outputs: `images` and `orig_target_sizes` in; `char_codes`, `boxes` and `scores` out, top 24 (vertical) or 48 (horizontal).
+   - They keep the same ONNX inputs and outputs: `images` and `orig_target_sizes` in; `char_codes`, `boxes` and `scores` out, sorted by score. They report every character they find, where the upstream models stop at 24 (vertical) or 48 (horizontal).
    - That's why a student drops into meikiocr or Firefly with no code change. The detector is a new design; meikiocr and Firefly recognize it by its single 4-D output.
 2. **A score to beat.** At the start of every recognizer run, the teacher is scored on the validation set through the same pipeline path. A student has to clearly beat it on the benchmark before it's accepted.
 3. **Pseudo-labels for real footage.** This is the actual knowledge transfer, and it is what fixed the detector on game art (see [benchmark.md](benchmark.md#detectors-on-real-screenshots-and-game-footage)).

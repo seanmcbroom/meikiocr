@@ -45,8 +45,8 @@ held-out games better.
 | | file | size | parameters | what it is |
 | --- | --- | --- | --- | --- |
 | detector | `detect.onnx` | 3.9 MB | 0.97 M | segmentation detector, any screen size, no line limit (`det-auth-tbj-ft`) |
-| horizontal reader | `recognize.onnx` | 7.7 MB | 1.84 M | `hrec-r7` |
-| vertical reader | `recognize-vertical.onnx` | 7.6 MB | 1.84 M | `vrec-ft` |
+| horizontal reader | `recognize.onnx` | 7.6 MB | 1.84 M | `hrec-r9avg`; any input width up to 960 px, no character limit |
+| vertical reader | `recognize-vertical.onnx` | 7.5 MB | 1.84 M | `vrec-ft`; any input height up to 480 px, no character limit |
 
 They're in the [releases](https://github.com/seanmcbroom/meikiocr/releases), each with its training checkpoint (`checkpoints/*.pt`, to fine-tune from) and a `MODELS.md` with SHA-256 sums.. To use them in meikiocr:
 
@@ -88,33 +88,47 @@ Page CER is the share of characters read wrong over the whole screen. Lower is b
 | page CER | everyday desktop | game screenshots | desktop pages | held-out games | Taiko |
 | --- | --- | --- | --- | --- | --- |
 | meikiocr, rtr46's models | 0.173 | 0.180 | 0.290 | **0.131** | 0.763 |
-| meikiocr, new models | **0.110** | **0.160** | **0.180** | 0.183 | **0.624** |
+| meikiocr, new models | **0.071** | **0.149** | **0.158** | 0.185 | **0.617** |
 | Firefly, rtr46's models | 0.145 | **0.141** | 0.281 | **0.133** | 0.810 |
-| Firefly, new models | **0.110** | 0.174 | **0.181** | 0.186 | **0.730** |
+| Firefly, new models | **0.071** | 0.164 | **0.161** | 0.185 | **0.723** |
 
-On the everyday desktop set, in lines with Japanese, the new models get 5.7% of characters wrong against rtr46's 13.3%
-(kana and kanji alone: 1.1% against 4.3%).
+On the everyday desktop set, in lines with Japanese, the new models get 4.5% of characters wrong against rtr46's 13.3%.
+In lines of only Latin text it's 5.7% against 24.9%, partly because rtr46's reader reports at most 48 characters of a line
+piece, and a full line of English has more.
 
-Small text (lines under 16 px), line CER in meikiocr: everyday desktop 0.169 with rtr46's models against **0.098** with
-the new ones, game screenshots 0.274 against **0.118**, desktop pages 0.484 against **0.314**.
+Small text (lines under 16 px), line CER in meikiocr: everyday desktop 0.169 with rtr46's models against **0.090** with
+the new ones, game screenshots 0.274 against **0.108**, desktop pages 0.484 against **0.304**.
 
-The readers alone, on the dialogue lines of the held-out games (the labelled boxes, so no detector is involved), characters read right:
+The readers alone, on the held-out games' lines with Japanese (the labelled boxes, so no detector is involved), characters read right:
 
 | | Final Fantasy | Zelda | Steins;Gate |
 | --- | --- | --- | --- |
-| rtr46's reader | 98.3% | 100% | **95.8%** |
-| new reader | **99.4%** | 100% | 94.7% |
+| rtr46's reader | 97.6% | **95.8%** | 96.1% |
+| new reader | **99.5%** | 93.9% | 96.1% |
 
 ### Speed and size
 
-Speed is the median time to read one screen, pooled over three timed passes after a warm-up pass, on the game screenshots
-and desktop pages. Firefly runs the CPU with 4 threads, so a game keeps its cores; meikiocr uses all of them.
+Speed is the median time to read one screen after a warm-up pass, on the game screenshots and desktop pages, with the
+sides taking turns.
 
-| median ms per screen | games: rtr46's | games: new | desktop: rtr46's | desktop: new |
-| --- | --- | --- | --- | --- |
-| meikiocr, CPU | 212 | **152** | 665 | **477** |
-| Firefly, CPU | 265 | **250** | 752 | **580** |
-| Firefly, GPU (WebGPU) | 124 | **74** | 338 | **158** |
+| meikiocr on the CPU, median ms per screen | rtr46's | new |
+| --- | --- | --- |
+| game screenshots | 202 | **116** |
+| desktop pages | 750 | **208** |
+| everyday desktop | 630 | **172** |
+
+Firefly no longer runs rtr46's models, so there it's the version before this one against the new one. It runs the CPU with
+4 threads, so a game keeps its cores:
+
+| Firefly, median ms per screen | before | new |
+| --- | --- | --- |
+| game screenshots, CPU | 248 | **168** |
+| desktop pages, CPU | 718 | **298** |
+| game screenshots, GPU (WebGPU) | 87 | **71** |
+| desktop pages, GPU (WebGPU) | 177 | **114** |
+
+On the GPU, the models alone: rtr46's detector takes 53 ms and the new one 22 on a 720p screen (they scale it
+differently), and 32 full-width lines take 217 ms against 79.
 
 | | rtr46's models | new models |
 | --- | --- | --- |
@@ -138,11 +152,11 @@ Japanese Wikipedia's main page (0.11 against 0.01):
 
 And a desktop loss: a prefecture's news list. The new models read the headlines more cleanly (測量士, where rtr46's read
 測量十), but the new detector joins the first date to its headline, and the other dates come out after their headlines,
-which the page score counts as errors (0.16 against 0.19):
+which the page score counts as errors (0.16 against 0.18):
 
 ![a news list on a prefecture's website](docs/images/benchmark/desktop-news-list.jpg)
 
-A table of grammar points on a web page (0.23 against 0.07):
+A table of grammar points on a web page (0.23 against 0.06):
 
 ![a grammar table on a web page](docs/images/benchmark/desktop-table.jpg)
 
@@ -152,7 +166,7 @@ finds 145 lines:
 
 ![the article's intro: rtr46's models skip whole sentences, the new ones read them](docs/images/benchmark/wikipedia-intro.jpg)
 
-A game's build menu with small text (0.27 against 0.08):
+A game's build menu with small text (0.27 against 0.09):
 
 ![a build menu with small text](docs/images/benchmark/game-menu.jpg)
 
@@ -160,7 +174,7 @@ A dithered PC-98 screen, a tie: both slip on the run of dots (0.22 against 0.22)
 
 ![a dithered PC-98 game screen](docs/images/benchmark/game-pc98.jpg)
 
-Skyrim's crafting menu (0.16 against 0.13):
+Skyrim's crafting menu (0.16 against 0.14):
 
 ![a crafting menu in Skyrim](docs/images/benchmark/game-crafting-menu.jpg)
 
@@ -178,7 +192,7 @@ Zelda dialogue with furigana: rtr46's detector boxes Link's tunic as lines of th
 
 ![Zelda dialogue with furigana](docs/images/benchmark/zelda-furigana.jpg)
 
-A Taiko no Tatsujin quiz screen (0.73 against 0.21):
+A Taiko no Tatsujin quiz screen (0.73 against 0.18):
 
 ![a Taiko quiz screen](docs/images/benchmark/taiko-quiz.jpg)
 
@@ -193,11 +207,11 @@ CER can pass 1 when the junk is longer than its text):
   labels started as drafts from three readers (rtr46's, the new one and a third) and were corrected line by line; where all
   three made the same mistake on a hard crop, a wrong label can have survived.
 - On pages with a sidebar, page CER also counts reading-order differences (a sidebar entry read before or after an article
-  line). The line-by-line score on the everyday desktop set tells the same story: 0.169 against 0.095.
-- **rtr46's models still read games better** (held-out games 0.131 against 0.183), mostly on clean dialogue and button
+  line). The line-by-line score on the everyday desktop set tells the same story: 0.169 against 0.057.
+- **rtr46's models still read games better** (held-out games 0.131 against 0.185), mostly on clean dialogue and button
   labels; the new ones win on desktop pages, small text and stylized text.
-- The speeds were measured with the reader before this one (`hrec-r4`). The current reader has the same graph and size,
-  with different weights.
+- The reader is the average of two (`hrec-r7` and `hrec-r9`), and that choice was made on these same sets. It was the only
+  mix tried.
 - **Steins;Gate isn't unseen for the new reader.** It learned that font from other frames of the same let's-play (never
   the test frames, and no line of them); Final Fantasy, Zelda and Taiko are unseen. Before that, an earlier reader got 79%
   of Steins;Gate's dialogue right: an unusual font the reader hasn't seen can still trip it up.
@@ -216,8 +230,9 @@ Every table, each model swapped in on its own, and the earlier rounds are in [do
   game footage where rtr46's models act as the judge: they say which boxes are icons, button glyphs, counters or furigana
   (not text) and which Japanese lines the detector missed.
 - **Recognizers** (horizontal and vertical) with the upstream ONNX contract and vocabulary, at 1.84 M parameters each. They
-  learned on synthetic lines in 34 fonts. The horizontal reader then fine-tuned briefly on real game lines, and on
-  synthetic lines with Wikipedia-style citation marks (`[58]`), which were most of its symbol errors on desktop pages.
+  learned on synthetic lines in 34 fonts. The horizontal reader then fine-tuned briefly on real game lines, on
+  synthetic lines with Wikipedia-style citation marks (`[58]`), which were most of its symbol errors on desktop pages, and
+  on short inputs and full lines of English in desktop fonts.
 - What didn't work is recorded too. More teachers for the same five training games changed nothing; a few minutes of
   footage from a game with an unusual font fixed that font.
 

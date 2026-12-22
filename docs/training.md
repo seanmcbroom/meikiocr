@@ -228,6 +228,25 @@ R2 and R3 each ran 10k iterations. Characters wrong, per set:
 
   - Read alone, the game screenshots' small-text lines get worse with both R7 and R7c (0.075 -> 0.129 and 0.124 line CER, on few characters). That comes from the extra training, not the marks, and the full pipeline on that set still improves.
 
+- Round 11 (December 2026) trains the reader for the pipeline's shorter inputs, and for English in desktop fonts. Each run is 6k iterations at lr 2e-4 on R7's data (citation marks on 15% of lines), with `--mixed-lengths --freeze-bn`:
+  - `hrec-r8` from R7, with `--latin-font-ratio 0.15 --voicing-ratio 0.1`; `hrec-r8c` is the same without those two, as a control;
+  - `hrec-r9` from R8, once lines over 48 characters were no longer thrown away and half of the desktop-font lines were full ones (40-120 characters);
+  - `hrec-r9avg` is the average of R7's and R9's weights (`average.py`), and the one that ships.
+
+  Read alone, line CER, all exported without the 48-character cap (which alone took R7 from 0.082 to 0.049 on the everyday desktop set and its Latin-only lines from 0.176 to 0.062):
+
+  | | everyday desktop | its Latin-only lines | desktop pages | their Latin-only lines | game screenshots | held-out games | unseen fonts |
+  | --- | --- | --- | --- | --- | --- | --- | --- |
+  | R7 | 0.049 | 0.062 | 0.130 | 0.206 | 0.120 | 0.059 | 0.048 |
+  | R8c (control) | 0.047 | 0.058 | 0.128 | 0.196 | 0.112 | 0.060 | 0.048 |
+  | R8 | 0.046 | 0.059 | 0.124 | 0.173 | 0.109 | 0.061 | 0.048 |
+  | R9 | **0.044** | **0.055** | **0.109** | **0.120** | **0.102** | 0.066 | 0.050 |
+  | R9avg | 0.045 | 0.057 | 0.114 | 0.142 | 0.117 | **0.057** | **0.047** |
+
+  - Full Latin lines are what help English (R9). The desktop fonts alone do little on the larger set: R8 is level with its control there.
+  - Shuffled voicing marks changed nothing: 10 swaps against the control's 10 on game screenshots, 3 against 6 on everyday desktop. Such swaps are rare on the real sets anyway.
+  - Every fine-tune gives up a little on Taiko in the full pipeline, the control too. The average with R7 gets it back ([benchmark.md](benchmark.md#shorter-inputs-and-no-character-cap)).
+
 The horizontal student was faster than the teacher, but worse on the benchmark's short lines. Full pipeline with the seg detector:
 
 | Set | Teacher's line CER | Student's line CER | Lines read exactly: teacher / student | Read time (median) |

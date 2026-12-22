@@ -29,7 +29,7 @@ Both model families produce the same kind of output: a set of `(labels, boxes, s
 **Trained replacements (optional, `det_model=` / `rec_model=` / `vrec_model=`)**
 
 - The fork's **segmentation detector** (`training/det/`, 0.98 M parameters) has a different contract. It takes `images` only (`float32[N, 3, H, W]`, BGR in [0, 1], H and W multiples of 32) and returns `prob` (`float32[N, 1, H/2, W/2]`, a text-kernel map). meikiocr recognizes it by that single 4-D output (see [architecture.md](architecture.md#segmentation-detector)). It has no box limit.
-- The **recognizer students** (`training/rec/`, 1.84 M parameters) keep the recognizers' contract, including the vocabulary. Since December 2026 their length axis is dynamic (W for horizontal, H for vertical: any multiple of 32 up to 960 or 480), and meikiocr then pads each line only to the shortest input that holds it (see [architecture.md](architecture.md#batching)). A vertical student also carries the ONNX metadata `meikiocr.vrec_seg_crop = "0,0"`.
+- The **recognizer students** (`training/rec/`, 1.84 M parameters) keep the recognizers' contract, including the vocabulary. Since December 2026 their length axis is dynamic (W for horizontal, H for vertical: any multiple of 32 up to 960 or 480), and meikiocr then pads each line only to the shortest input that holds it (see [architecture.md](architecture.md#batching)). They report every character they find (up to an eighth of the input's length), not 48 or 24 at most. A vertical student also carries the ONNX metadata `meikiocr.vrec_seg_crop = "0,0"`.
 
 ## Architecture
 
@@ -55,6 +55,6 @@ The batch dimension is dynamic (`N`) in all three. Output names differ: the dete
 | Limit | Source | Practical effect |
 | --- | --- | --- |
 | 64 lines per image | Detection model | Text-heavy screens (for example a full menu or a web page) lose lines. Reading a `region` at a time works around this, and so does a segmentation detector (`det_model=`), which has no limit. |
-| ~48 characters per recognizer input | Recognition model | Handled by splitting long lines into pieces. |
+| ~48 characters per recognizer input | Upstream recognition model | Handled by splitting long lines into pieces, but a full piece of Latin text holds about 70. The students (`rec_model=`) have no such limit. |
 | Horizontal piece wider than 30:1 | Preprocessing | A piece of up to 40 line-heights is scaled to fit within 960 pixels, so its height drops to about 24 and small text loses some detail. |
 | Vertical text | Model quality | Supported, but less accurate than horizontal. The upstream model often drops a column's first character. The vertical student (`vrec_model=`, see [training.md](training.md)) closes most of the gap. |
